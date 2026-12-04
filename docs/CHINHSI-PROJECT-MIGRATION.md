@@ -44,3 +44,11 @@
 - 目前可優先用於課堂：QR 加入與文字／彈幕收回饋（基本路徑已測）、抽籤或抽未作答者、老師口頭提出問題後開手機投票或問答。搶答已修正但待重試；口說題已有單人 AI 評測證據，操作時要先停止作答才可做全班綜整。
 - 程式另提供截圖派題、多種題型（投票、選擇、文字問答、排序、配對、圖上點選、電寫、討論板、上傳、口說、自訂測驗）、即時字幕／口譯、匿名、課後 AI 報告、Exit Ticket、Excel 原始紀錄匯出、參與度與名單。這是程式功能清單，不代表 Preview 在本班逐項驗收；截圖需 Mac 螢幕錄製權限，錄音／多人併發、字幕、匯出、Exit Ticket 和實際課堂報告仍待實測。空白測試場次的中英文 AI 報告已成功，不能等同有學生資料的報告。
 - 後續驗收按課堂風險優先：學生重載後搶答得主姓名、口說題停止後全班綜整、課後 Excel 匯出與有資料的報告、截圖權限、錄音／字幕與多人同時提交。現場失敗先看對應 Edge HTTP 狀態與資料庫事件，不直接改正在進行的場次。
+
+## 2026-11-03 Supabase 安全盤點：討論板輔助函式
+
+使用者要求檢查先前六項公開存取警告的其他類似項。原 InterAct project `fdfhyekuehybjkfyatjn` 和新版 target `zgtilyeloepqqyfezmca` 均無 `rls_disabled_in_public`、`policy_exists_rls_disabled`、`security_definer_view` 同類錯誤。兩個 project 的 `interact_is_presenter`、`interact_member_of`、`interact_owns_participant` 仍被 advisor 列為可執行的 SECURITY DEFINER 函式，但函式以 `auth.uid()` 檢查當前講師／學員身分，且被限制性 RLS policy 引用；不能只為清提示撤銷 EXECUTE，否則會破壞課堂讀取。
+
+新版 target 的 `board_card_count`、`board_parent_exists` 亦被 RLS INSERT policy 引用，但原函式可由外部 RPC 查任意學員的未揭示貼文數或確認貼文 ID。已套 Supabase migration `constrain_interact_board_helper_rpc_20261103`，同步修改本 repo `supabase/schema.sql`：計數只回傳呼叫者本人貼文數；父貼文檢查只在同場次成員、討論板已揭示時回 true；兩函式固定空 `search_path`。`board_posts` 的 `own participant only` INSERT policy 已是 RESTRICTIVE，與 `post to an open board` 相與，沒有冒名繞路；此點經正式 `pg_policies` 核對，不需重建 policy。
+
+驗證：函式在正式資料庫編譯成功、匿名無登入呼叫回 0／false，原 anon／authenticated EXECUTE 權仍保留供 RLS policy 使用；`schema.sql` 通過 `git diff --check`。目前 `interact.board_posts` 0 筆，故未能以現有資料驗證揭示後貼文的正向分支；下次實際討論板發文時應核對本人卡片上限與揭示後回覆。此修正沒有改動前端、Edge Function 或原 InterAct project。

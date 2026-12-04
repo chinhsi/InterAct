@@ -693,26 +693,24 @@ using (
 -- Both of these exist because a policy on board_posts cannot ask questions
 -- about board_posts: the inner select is itself subject to the policy being
 -- evaluated, and Postgres stops with "infinite recursion detected". A security
--- definer function runs as the owner and so is not re-checked. Neither returns
--- any content — one returns a count, the other a yes or no about whether a
--- card exists — so running them with the owner's rights gives nothing away.
+-- definer function runs as the owner and so is not re-checked. The helpers
+-- must still check the caller: direct RPC calls must not reveal another
+-- participant's unrevealed post count or whether a hidden post exists.
 create or replace function interact.board_card_count(target_question uuid, target_participant uuid)
 returns integer
 language sql
 security definer
 stable
-set search_path = public
+set search_path = ''
 as $board$
-  select count(*)::int from interact.board_posts
-  where question_id = target_question
-    and participant_id = target_participant
-    and reply_to is null
-    -- Deleting gives the card back. The first version counted deleted cards so
-    -- that nobody could delete their way past the limit, which turned out to
-    -- punish the ordinary case: a student who posts, thinks better of it and
-    -- wants to say it properly. The limit is there to stop one person filling
-    -- the wall, and a card that is not on the wall is not filling it.
-    and deleted_at is null
+  select case when interact.interact_owns_participant(target_participant) then (
+    select count(*)::int from interact.board_posts
+    where question_id = target_question
+      and participant_id = target_participant
+      and reply_to is null
+      -- Deleting gives the card back. A deleted card no longer fills the wall.
+      and deleted_at is null
+  ) else 0 end
 $board$;
 
 create or replace function interact.board_parent_exists(target_question uuid, target_parent uuid)
@@ -720,13 +718,16 @@ returns boolean
 language sql
 security definer
 stable
-set search_path = public
+set search_path = ''
 as $board$
   select exists (
-    select 1 from interact.board_posts
-    where id = target_parent
-      and question_id = target_question
-      and reply_to is null
+    select 1 from interact.board_posts p
+    join interact.questions q on q.id = p.question_id
+    where p.id = target_parent
+      and p.question_id = target_question
+      and p.reply_to is null
+      and q.board_revealed_at is not null
+      and interact.interact_member_of(p.session_id)
   )
 $board$;
 
