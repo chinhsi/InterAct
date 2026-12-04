@@ -1,4 +1,16 @@
+export type ClassroomGroup = { id: string; name: string; icon: string }
+export type ClassroomGroupState = {
+  groups: ClassroomGroup[]
+  members: Record<string, string>
+  chosen: Record<string, true>
+  round: string | null
+  allowCustom: boolean
+}
+
 export type Session = {
+  classroom_groups?: ClassroomGroupState | null
+  classroom_group_revision?: number
+  classroom_sync_version?: number
   id: string
   title: string
   code: string
@@ -197,6 +209,11 @@ export type BuzzerSessionEvent = {
 export type SessionEvent = LotterySessionEvent | BuzzerSessionEvent
 
 export type Question = {
+  written_grading?: boolean
+  repeat_root_id?: string | null
+  repeat_number?: number
+  assignment_audience?: string[] | null
+  target_participant_ids?: string[] | null
   id: string
   session_id: string
   screenshot_id: string | null
@@ -260,6 +277,15 @@ export type Answer = {
   is_correct: boolean | null
   round: number
   submitted_at: string
+}
+
+export type WrittenGrade = {
+  answer_id: string
+  status: 'pending' | 'graded' | 'failed' | 'reviewed'
+  score: number | null
+  feedback: string
+  feedback_en: string
+  updated_at: string
 }
 
 export type AudioAnalysis = {
@@ -509,6 +535,7 @@ export type SessionReportData = {
   screenshots: Screenshot[]
   questions: Question[]
   answers: Answer[]
+  writtenGrades: WrittenGrade[]
   audioResponses: AudioResponse[]
   fileResponses: FileResponse[]
   buzzerEvents: SessionEvent[]

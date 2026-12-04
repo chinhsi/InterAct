@@ -42,3 +42,6 @@ supabase/.temp/
 # paths and the maintainer's own Supabase project ref — not secrets, but not
 # for a public repository either.
 InterAct-交接筆記.md
+
+# Local pinned package-manager entry for desktop builds
+.build-tools/

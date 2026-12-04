@@ -1,6 +1,7 @@
 import { callAiJson, corsHeaders, jsonResponse, errorDetail, geminiThinkingConfig, requestGemini } from '../_shared/ai.ts'
 import { generateCustomQuiz } from '../_shared/custom-quiz.ts'
 import { generateImageRegions, generateMatchingPairs, generateOrderingItems, generateRatingPrompt } from '../_shared/question-items.ts'
+import { claimWrittenGradeRetry, gradeWrittenAnswer, writtenGradeColumns, writtenGradeStatus } from '../_shared/written-assessment.ts'
 import { RATING_OPTIONS } from '../_shared/rating.ts'
 import { analyzeFileResponse, isAnalyzableFile } from '../_shared/file-analysis.ts'
 import { attachBoardUrls, BOARD_KINDS } from '../_shared/board.ts'
@@ -8,6 +9,8 @@ import { getAdminClient, hashPresenterToken } from '../_shared/supabase.ts'
 import { isOwner, ownerKeyConfigured, ownerRefusalMessage } from '../_shared/owner.ts'
 import { callerUid, registerPresenter } from '../_shared/auth.ts'
 import { notifyHandsLowered, notifyQuizScoreChanged } from '../_shared/classroom-sync.ts'
+
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void }
 
 type ParticipantRecord = { id: string; name: string }
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -286,6 +289,120 @@ Deno.serve(async (req) => {
       : null
     if (!keyRecord && !owner) return jsonResponse({ message: '講者權限驗證失敗。' }, 403)
 
+    if (action === 'change_classroom_groups') {
+      if (!['add', 'rename', 'remove', 'assign', 'open', 'close', 'import', 'generate'].includes(input.operation)) {
+        return jsonResponse({ message: '分組操作不正確。' }, 400)
+      }
+      const { data, error } = await supabase.rpc('change_classroom_groups', {
+        target_session: sessionId, actor: null, operation: input.operation, input: input.change || {},
+      })
+      if (error) return jsonResponse({ message: error.code === 'P0001' ? error.message : '無法更新分組，請確認 Supabase 已更新。' }, 409)
+      return jsonResponse({ groups: data })
+    }
+
+    if (action === 'get_group_score_records') {
+      async function readPages<T>(query: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown }>) {
+        const rows: T[] = []
+        const size = 500
+        for (let offset = 0; ; offset += size) {
+          const { data, error } = await query(offset, offset + size - 1)
+          if (error) throw error
+          rows.push(...(data || []))
+          if (!data || data.length < size) return rows
+        }
+      }
+      const [attempts, uploads, posts] = await Promise.all([
+        readPages((start, end) => supabase.from('quiz_attempts').select('question_id, participant_id, submitted_at, status, total_score, max_score')
+          .eq('session_id', sessionId).order('id').range(start, end)),
+        readPages((start, end) => supabase.from('file_responses').select('question_id, participant_id, submitted_at, analysis_status, analysis_json')
+          .eq('session_id', sessionId).order('submitted_at').order('id').range(start, end)),
+        readPages((start, end) => supabase.from('board_posts').select('question_id, participant_id, deleted_at, reply_to')
+          .eq('session_id', sessionId).is('deleted_at', null).order('id').range(start, end)),
+      ])
+      return jsonResponse({ attempts, uploads, posts })
+    }
+
+    if (action === 'check_group_dispatch') {
+      const { error } = await supabase.from('questions').select('target_participant_ids').eq('session_id', sessionId).limit(1)
+      if (error) throw error
+      return jsonResponse({ supported: true })
+    }
+
+    let groupAudience: { target_participant_ids?: string[]; assignment_audience?: string[] } = {}
+    if (['create_question', 'create_custom_quiz', 'create_file_request'].includes(action) &&
+        input.targetParticipantIds !== undefined) {
+      const targets = input.targetParticipantIds
+      if (!Array.isArray(targets) || !targets.length || targets.length > 5000 || !targets.every(validUuid)) {
+        return jsonResponse({ message: '請選擇至少一位有效學員。' }, 400)
+      }
+      const ids = [...new Set<string>(targets)]
+      for (let index = 0; index < ids.length; index += 100) {
+        const batch = ids.slice(index, index + 100)
+        const { data, error } = await supabase.from('participants').select('id')
+          .eq('session_id', sessionId).is('removed_at', null).in('id', batch)
+        if (error) throw error
+        if (data?.length !== batch.length) {
+          return jsonResponse({ message: '派送名單已有變更，請重新預覽組別。' }, 409)
+        }
+      }
+      groupAudience = { target_participant_ids: ids, assignment_audience: ids }
+    }
+
+    if (action === 'get_written_grades' || action === 'get_session_written_grades') {
+      if (action === 'get_written_grades' && !validUuid(input.questionId)) {
+        return jsonResponse({ message: '題目資料格式不正確。' }, 400)
+      }
+      const pageSize = 500
+      const grades = []
+      for (let start = 0; ; start += pageSize) {
+        let query = supabase.from('written_answer_grades')
+          .select(`${writtenGradeColumns},answers!inner(id)`)
+          .eq('answers.session_id', sessionId)
+        if (action === 'get_written_grades') query = query.eq('answers.question_id', input.questionId)
+        const { data, error } = await query.order('answer_id').range(start, start + pageSize - 1)
+        if (error) throw error
+        grades.push(...data.map(({ answers: _answer, ...grade }) => writtenGradeStatus(grade)))
+        if (data.length < pageSize) break
+      }
+      return jsonResponse({ grades })
+    }
+
+    if (action === 'review_written_grade' || action === 'retry_written_grade') {
+      if (!validUuid(input.questionId)) return jsonResponse({ message: '題目資料格式不正確。' }, 400)
+      if (!validUuid(input.answerId)) return jsonResponse({ message: '作答資料格式不正確。' }, 400)
+      const { data: answer, error: answerError } = await supabase.from('answers').select('id')
+        .eq('session_id', sessionId).eq('question_id', input.questionId).eq('id', input.answerId).maybeSingle()
+      if (answerError) throw answerError
+      if (!answer) return jsonResponse({ message: '找不到這份作答。' }, 404)
+      if (action === 'retry_written_grade') {
+        const grade = await claimWrittenGradeRetry(supabase, answer.id)
+        if (!grade) return jsonResponse({ message: '目前沒有可重新評分的作答。' }, 409)
+        EdgeRuntime.waitUntil(gradeWrittenAnswer(supabase, answer.id, grade.updated_at))
+        return jsonResponse({ grade })
+      }
+      if (typeof input.score !== 'number' || !Number.isFinite(input.score) || input.score < 0 || input.score > 100) {
+        return jsonResponse({ message: '分數必須介於 0 和 100。' }, 400)
+      }
+      const { data: grade, error } = await supabase.from('written_answer_grades')
+        .update({ status: 'reviewed', score: Math.round(input.score * 100) / 100, updated_at: new Date().toISOString() })
+        .eq('answer_id', answer.id).select(writtenGradeColumns).maybeSingle()
+      if (error) throw error
+      if (!grade) return jsonResponse({ message: '找不到這份作答的評分。' }, 404)
+      return jsonResponse({ grade })
+    }
+
+    if (action === 'repeat_assignment' || action === 'assignment_progress') {
+      if (!validUuid(input.questionId) || (action === 'repeat_assignment' && !validUuid(input.requestId))) {
+        return jsonResponse({ message: '題目資料格式不正確。' }, 400)
+      }
+      const { data, error } = await supabase.rpc(action, {
+        target_session: sessionId, target_question: input.questionId,
+        ...(action === 'repeat_assignment' ? { request_id: input.requestId } : {}),
+      })
+      if (error) throw error
+      return jsonResponse(action === 'repeat_assignment' ? { question: data } : { progress: data })
+    }
+
     if (action === 'analyze_camera_poll') {
       const options = normalizedOptions(input.options).slice(0, 8)
       const gestureMap = normalizedOptions(input.gestureMap).slice(0, options.length)
@@ -460,6 +577,7 @@ Deno.serve(async (req) => {
       if (stopPreviousError) throw stopPreviousError
       const { data: question, error } = await supabase.from('questions').insert({
         session_id: sessionId,
+        ...groupAudience,
         type: 'file_upload',
         status: 'active',
         title: '檔案上傳',
@@ -679,6 +797,7 @@ Deno.serve(async (req) => {
       const { data: pendingQuestion, error: questionError } = await supabase.from('questions').insert({
         id: questionId,
         session_id: sessionId,
+        ...groupAudience,
         screenshot_id: fromSharedFile ? null : screenshotId,
         type: 'custom_quiz',
         status: 'active',
@@ -999,6 +1118,9 @@ Deno.serve(async (req) => {
         return jsonResponse({ message: '時間設定不正確。' }, 400)
       }
       let promptText = typeof input.promptText === 'string' ? input.promptText.trim().slice(0, 1000) : ''
+      const writtenGrading = type === 'short_answer' && input.writtenGrading === true
+      const rubric = typeof input.rubric === 'string' ? input.rubric.trim().slice(0, 2000) : ''
+      const referenceAnswer = typeof input.referenceAnswer === 'string' ? input.referenceAnswer.trim().slice(0, 2000) : ''
       const titles: Record<string, string> = {
         send_screen: '派送畫面',
         poll: '投票題',
@@ -1019,7 +1141,6 @@ Deno.serve(async (req) => {
       // Image tiles have no words to translate, and handing a list of URLs to the
       // translator wastes a call to get the same URLs back.
       const translatable = options.some((option) => option.startsWith('http')) ? [] : options
-      let translations = {}
       const { data: objectList, error: objectError } = await supabase.storage
         .from('interact-screenshots')
         .list(`sessions/${sessionId}/screenshots`, { search: `${screenshotId}.`, limit: 2 })
@@ -1032,23 +1153,36 @@ Deno.serve(async (req) => {
         const { data: imageUrl } = supabase.storage.from('interact-screenshots').getPublicUrl(storagePath)
         promptText = await generateRatingPrompt(imageUrl.publicUrl, promptText)
       }
-      try {
-        translations = await translateQuestion(titles[type], promptText, translatable)
-      } catch (translationError) {
-        console.error('question translation failed', translationError instanceof Error ? translationError.message : translationError)
+      function translateAfterPublish(questionId: string) {
+        if (!promptText && !translatable.length) return
+        async function saveTranslation() {
+          try {
+            const translations = await translateQuestion(titles[type], promptText, translatable)
+            if (!('en' in translations)) return
+            const { error } = await supabase.from('questions').update({ translations })
+              .eq('session_id', sessionId).eq('id', questionId)
+            if (error) throw error
+          } catch (error) {
+            console.error('question translation failed', errorDetail(error, 'Unable to save translation.'))
+          }
+        }
+        EdgeRuntime.waitUntil(saveTranslation())
       }
 
-      // Dispatching closes whatever the class was working on — except an open
+      // A plain screen is supporting material, not a replacement assignment.
+      // Dispatching a response activity closes the previous one — except an open
       // board, which is meant to stay collectable while the lesson moves on.
       // Only the presenter closes a board, and only deliberately.
       const stoppedAt = new Date().toISOString()
-      const { error: stopError } = await supabase
-        .from('questions')
-        .update({ status: 'stopped', stopped_at: stoppedAt })
-        .eq('session_id', sessionId)
-        .eq('status', 'active')
-        .neq('type', 'board')
-      if (stopError) throw stopError
+      if (type !== 'send_screen' && !writtenGrading) {
+        const { error: stopError } = await supabase
+          .from('questions')
+          .update({ status: 'stopped', stopped_at: stoppedAt })
+          .eq('session_id', sessionId)
+          .eq('status', 'active')
+          .neq('type', 'board')
+        if (stopError) throw stopError
+      }
 
       const { data: publicData } = supabase.storage.from('interact-screenshots').getPublicUrl(storagePath)
       const { error: screenshotError } = await supabase
@@ -1067,12 +1201,13 @@ Deno.serve(async (req) => {
         .insert({
           session_id: sessionId,
           screenshot_id: screenshotId,
+          ...groupAudience,
           type,
-          status: type === 'camera_poll' ? 'stopped' : 'active',
+          status: writtenGrading ? 'draft' : type === 'camera_poll' ? 'stopped' : 'active',
+          ...(writtenGrading ? { written_grading: true } : {}),
           title: titles[type],
           prompt_text: promptText || null,
           options,
-          translations,
           allow_multiple: allowMultiple,
           prepare_seconds: prepareSeconds,
           answer_seconds: answerSeconds,
@@ -1091,6 +1226,19 @@ Deno.serve(async (req) => {
         .single()
       if (questionError) throw questionError
 
+      if (writtenGrading) {
+        const { data: published, error: publishError } = await supabase.rpc('publish_written_question', {
+          target_session: sessionId, target_question: question.id, rubric_text: rubric, reference_text: referenceAnswer,
+        })
+        if (publishError) {
+          const { data: discarded } = await supabase.from('questions').delete().eq('id', question.id).eq('status', 'draft').select('id')
+          if (discarded?.length) await supabase.from('screenshots').delete().eq('id', screenshotId)
+          throw publishError
+        }
+        translateAfterPublish(question.id)
+        return jsonResponse({ question: published })
+      }
+
       // The answer goes somewhere students cannot read. `questions` is world-
       // readable, so an ordering or matching key stored on it would be visible
       // to anyone who opened devtools before answering.
@@ -1100,33 +1248,27 @@ Deno.serve(async (req) => {
         if (keyError) throw keyError
       }
 
-      // A board becomes the open board as well as the current question, so it
-      // stays reachable for the class after the next question is dispatched.
-      // Opening a second one closes the first: two walls at once is a filing
-      // problem the class should not be handed mid-lesson.
-      if (type === 'board') {
-        const { data: previous } = await supabase
-          .from('sessions').select('board_question_id').eq('id', sessionId).maybeSingle()
-        const previousBoardId = previous?.board_question_id as string | null | undefined
-        if (previousBoardId && previousBoardId !== question.id) {
-          const { error: closeError } = await supabase
-            .from('questions')
-            .update({ status: 'stopped', stopped_at: stoppedAt })
-            .eq('id', previousBoardId)
-            .eq('session_id', sessionId)
-          if (closeError) throw closeError
-        }
+      // Supporting material must not redirect teacher stop/round controls to
+      // the picture instead of the activity students are still answering.
+      let currentQuestionId = question.id
+      if (type === 'send_screen') {
+        const { data: active, error } = await supabase.from('questions')
+          .select('id').eq('session_id', sessionId).eq('status', 'active')
+          .not('type', 'in', '(send_screen,board)')
+          .order('created_at', { ascending: false }).limit(1).maybeSingle()
+        if (error) throw error
+        if (active) currentQuestionId = active.id
       }
-
       const { error: sessionError } = await supabase
         .from('sessions')
         .update({
-          current_question_id: question.id,
+          current_question_id: currentQuestionId,
           ...(type === 'board' ? { board_question_id: question.id } : {}),
         })
         .eq('id', sessionId)
         .eq('status', 'active')
       if (sessionError) throw sessionError
+      translateAfterPublish(question.id)
       return jsonResponse({ question })
     }
 
@@ -1419,9 +1561,6 @@ Deno.serve(async (req) => {
       return jsonResponse({ revealedAt: data.board_revealed_at })
     }
 
-    // Closing and reopening. The cards stay and stay readable either way; what
-    // stops and starts is posting. Reopening also makes it the session's board
-    // again, so it comes back to the class's page.
     if (action === 'set_board_open') {
       const questionId = input.questionId
       if (!validUuid(questionId)) return jsonResponse({ message: '題目資料格式不正確。' }, 400)
@@ -1436,26 +1575,10 @@ Deno.serve(async (req) => {
       if (!data) return jsonResponse({ message: '找不到這個討論板。' }, 404)
 
       if (open) {
-        // Reopening one board puts away whichever other one was out, for the
-        // same reason opening one does: two walls at once is a filing problem
-        // the class should not be handed mid-lesson.
-        const { data: previous } = await supabase
-          .from('sessions').select('board_question_id').eq('id', sessionId).maybeSingle()
-        const previousBoardId = previous?.board_question_id as string | null | undefined
-        if (previousBoardId && previousBoardId !== questionId) {
-          await supabase.from('questions')
-            .update({ status: 'stopped', stopped_at: new Date().toISOString() })
-            .eq('id', previousBoardId).eq('session_id', sessionId)
-        }
         const { error: sessionError } = await supabase.from('sessions')
           .update({ board_question_id: questionId }).eq('id', sessionId)
         if (sessionError) throw sessionError
       }
-      // Closing deliberately does NOT clear board_question_id. The wall stays
-      // on the class's page with everything on it; what stops is writing to
-      // it. Clearing it took the whole discussion off their screens, which is
-      // the opposite of what closing a discussion should do — the reading is
-      // the part worth keeping.
       return jsonResponse({ status: data.status })
     }
 
@@ -1531,7 +1654,8 @@ Deno.serve(async (req) => {
       // Not normalizedOptions, which dedupes: a repeated item is the mistake
       // being looked for here, and silently collapsing it would report it as a
       // count that does not match instead of as the repeat it is.
-      const values = (Array.isArray(input.correctValues) ? input.correctValues : [])
+      const rawValues: unknown[] = Array.isArray(input.correctValues) ? input.correctValues : []
+      const values = rawValues
         .filter((value: unknown): value is string => typeof value === 'string')
         .map((value) => value.trim().slice(0, 500))
         .filter(Boolean)

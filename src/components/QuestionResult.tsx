@@ -19,6 +19,7 @@ import { TimingRow } from './TimingRow'
 import { RatingResult } from './RatingResult'
 import { MatchingBoard } from './MatchingBoard'
 import { SortableList } from './SortableList'
+import { WrittenQuestionResults } from './WrittenQuestionResults'
 import type { Answer, AudioResponse, BoardPostKind, FileResponse, Question, QuestionAnalysis } from '../types'
 
 const BOARD_FORMAT_LABELS: Array<[BoardPostKind, string]> = [
@@ -51,6 +52,7 @@ type Props = {
   // The dispatched screenshot, which the class's taps are drawn back onto.
   screenshotUrl: string | null
   onDrawUnanswered: (questionId: string) => void
+  onDrawOption: (questionId: string, option: string) => void
   onSetCorrectAnswer: (answer: string) => void
   // The ordering or matching key, empty when the question was dispatched without
   // one. It never reaches the student, so the presenter reads it from here.
@@ -120,7 +122,7 @@ function QuestionStatusActions({
         busy={busy}
         isCurrentQuestion={isCurrentQuestion}
         question={question}
-        canRepeat={['poll', 'rating', 'multiple_choice', 'true_false', 'short_answer', 'hotspot', 'ordering', 'matching'].includes(question.type)}
+        canRepeat
         onNextRound={onNextRound}
         onRecall={() => onRecallQuestion(question.id)}
         onResume={onResumeQuestion}
@@ -886,13 +888,14 @@ export function QuestionResult(props: Props) {
         <div className="panel-heading">
           <h2>派送畫面</h2>
           <span className={`status ${question.status}`}>{question.status}</span>
+          <QuestionStatusActions {...props} question={question} />
         </div>
         <p className="muted">目前派送的是畫面，不需要作答。</p>
       </section>
     )
   }
 
-  if (question.type === 'board') return <BoardResults {...props} question={question} />
+  if (question.type === 'board') return <BoardResults key={question.id} {...props} question={question} />
 
   if (question.type === 'rating') return <>
     <section className="panel result-panel">
@@ -911,14 +914,16 @@ export function QuestionResult(props: Props) {
             <QuestionStatusActions {...props} question={question} />
           </div>
           <p className="muted">已作答 {answers.length} 人</p>
-          <div className="answer-list">
+          {question.written_grading ? (
+            <WrittenQuestionResults answers={answers} anonymousEnabled={anonymousEnabled} key={question.id} question={question} />
+          ) : <div className="answer-list">
             {answers.map((answer, index) => (
               <article className="answer-item" key={answer.id}>
                 <strong>{anonymousEnabled ? `匿名回答 ${index + 1}` : answer.participant_name}</strong>
                 <p>{answer.answer_text}</p>
               </article>
             ))}
-          </div>
+          </div>}
         </section>
         <AiAnalysisPanel {...props} />
       </>
@@ -1133,7 +1138,10 @@ export function QuestionResult(props: Props) {
                 <div className="bar-track">
                   <div className="bar-fill" style={{ width: `${rate}%` }} />
                 </div>
-                <span>{count} / {rate}%</span>
+                <span className="option-count-actions">{count} / {rate}%
+                  <button type="button" className="icon-button" aria-label={`抽選選擇「${option}」的學生`} title="從選擇這個選項的線上學生中抽籤"
+                    disabled={props.busy || !count || !props.onlineCount} onClick={() => props.onDrawOption(question.id, option)}><Dice5 size={18} /></button>
+                </span>
               </div>
             )
           })}

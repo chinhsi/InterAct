@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { AssignmentProgress } from '../lib/assignmentProgress'
+import { pendingAssignment } from '../lib/assignmentProgress'
 import { createPresenterQuestionFocus } from '../lib/presenterQuestionFocus'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -22,7 +24,10 @@ import { SetupNotice } from '../components/SetupNotice'
 import { TextDispatchModal } from '../components/TextDispatchModal'
 import { FileTransferModal } from '../components/FileTransferModal'
 import { finalizeLottery } from '../lib/lottery'
+import { captureCrop } from '../lib/captureGeometry'
+import { optionCandidates } from '../lib/optionCandidates'
 import { getPresenterToken } from '../lib/presenterAuth'
+import { edgeFunctionErrorMessage } from '../lib/functionErrors'
 import { sliceRegions } from '../lib/sliceImage'
 import { endManagedSession } from '../lib/presenterSessions'
 import { isBuzzerPending } from '../lib/buzzer'
@@ -64,29 +69,6 @@ function readableRealtimeError(message: string) {
   return message
 }
 
-async function edgeFunctionErrorMessage(error: unknown, fallback: string) {
-  const context = (error as { context?: Response } | null)?.context
-  if (context) {
-    try {
-      const payload = await context.clone().json() as { message?: unknown }
-      if (typeof payload.message === 'string' && payload.message.trim()) return payload.message.trim()
-    } catch {
-      // Not JSON, which is what a function that crashed outright rather than
-      // returning a reason looks like. The SDK's own message for that is
-      // "Edge Function returned a non-2xx status code", which says nothing a
-      // presenter or a maintainer can act on — so say what actually came back.
-      try {
-        const body = (await context.clone().text()).trim().replace(/\s+/g, ' ')
-        if (body) return `${fallback}（HTTP ${context.status}：${body.slice(0, 200)}）`
-      } catch {
-        // Body already consumed or unreadable; fall through to the status.
-      }
-      return `${fallback}（HTTP ${context.status}）`
-    }
-  }
-  return error instanceof Error && error.message ? error.message : fallback
-}
-
 export function PresenterPage() {
   const { sessionId = '' } = useParams()
   const navigate = useNavigate()
@@ -95,6 +77,9 @@ export function PresenterPage() {
   const [participants, setParticipants] = useState<Participant[]>([])
   const [questions, setQuestions] = useState<Question[]>([])
   const [answerCounts, setAnswerCounts] = useState<Record<string, number>>({})
+  const [submissionProgress, setSubmissionProgress] = useState<AssignmentProgress | null>(null)
+  const [submissionError, setSubmissionError] = useState(false)
+  const repeatLock = useRef(false)
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null)
   const questionFocus = useMemo(() => createPresenterQuestionFocus(sessionId), [sessionId])
   const [question, setQuestion] = useState<Question | null>(null)
@@ -180,7 +165,7 @@ export function PresenterPage() {
   const { onlineParticipantIds } = useSessionPresence(sessionId, { role: 'presenter' })
   // Worked out here rather than in the roster window, which is only open when
   // the teacher opens it, and sent to each student as their own line.
-  useStandingsBroadcast(sessionId, `${participants.length}:${onlineParticipantIds.join("|")}`)
+  useStandingsBroadcast(sessionId, `${participants.length}:${onlineParticipantIds.join("|")}`, session?.classroom_groups)
   const raisedCount = useMemo(
     () => participants.filter((participant) => participant.hand_raised_at && !participant.removed_at).length,
     [participants],
@@ -189,6 +174,44 @@ export function PresenterPage() {
     () => participants.filter((participant) => onlineParticipantIds.includes(participant.id)),
     [onlineParticipantIds, participants],
   )
+
+  const currentAssignment = questions.find(q => q.id === session?.current_question_id)
+  const currentAssignmentId = currentAssignment?.id
+  const currentAssignmentStatus = currentAssignment?.status
+  const currentAssignmentType = currentAssignment?.type
+  useEffect(() => {
+    let active = true, inFlight = false
+    setSubmissionProgress(null); setSubmissionError(false)
+    if (!currentAssignmentId || ['send_screen', 'board', 'camera_poll'].includes(currentAssignmentType || '')) return
+    const refresh = async () => {
+      if (!active || inFlight || navigator.onLine === false || document.visibilityState === 'hidden') return
+      const presenterToken = getPresenterToken(sessionId)
+      if (!presenterToken) return
+      inFlight = true
+      try {
+        const { data, error } = await requireSupabase().functions.invoke('presenter-action', {
+          timeout: 10_000, body: { action: 'assignment_progress', sessionId, presenterToken, questionId: currentAssignmentId },
+        })
+        if (!active) return
+        if (error || data?.progress?.questionId !== currentAssignmentId) { setSubmissionError(true); return }
+        setSubmissionProgress(data.progress as AssignmentProgress); setSubmissionError(false)
+      } catch { if (active) setSubmissionError(true) } finally { inFlight = false }
+    }
+    void refresh()
+    const timer = currentAssignmentStatus === 'active' ? window.setInterval(() => { void refresh() }, 2000) : null
+    window.addEventListener('online', refresh); document.addEventListener('visibilitychange', refresh)
+    return () => { active = false; if (timer !== null) window.clearInterval(timer); window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', refresh) }
+  }, [sessionId, currentAssignmentId, currentAssignmentStatus, currentAssignmentType])
+  const resultOnlineCount = question?.target_participant_ids
+    ? onlineParticipants.filter(member => question.target_participant_ids?.includes(member.id)).length
+    : onlineParticipants.length
+  const pending = submissionProgress?.questionId === currentAssignmentId ? pendingAssignment(submissionProgress)
+    : currentAssignment && !['send_screen','board','camera_poll'].includes(currentAssignment.type)
+      ? { pending: [], total: 0, closed: currentAssignment.status !== 'active', questionId: currentAssignment.id } : null
+  const submission = pending && currentAssignmentStatus === 'active' ? { ...pending, error: submissionError || !submissionProgress, pending: pending.pending.map(id => {
+    const index = participants.findIndex(p => p.id === id)
+    return { id, label: session?.anonymous_enabled ? (index < 0 ? '匿名學員' : `匿名學員 ${index + 1}`) : participants[index]?.name || '學員', online: onlineParticipantIds.includes(id) }
+  }) } : null
 
   const clearCaptionDisplayTimers = useCallback(() => {
     for (const timer of captionDisplayTimersRef.current.values()) window.clearTimeout(timer)
@@ -1020,6 +1043,15 @@ export function PresenterPage() {
     return data as GeneratedItems
   }
 
+  async function assertGroupDispatchAvailable(targetParticipantIds?: string[]) {
+    if (!targetParticipantIds) return
+    const presenterToken = getPresenterToken(sessionId)
+    const { data, error } = await requireSupabase().functions.invoke('presenter-action', {
+      body: { action: 'check_group_dispatch', sessionId, presenterToken },
+    })
+    if (error || data?.supported !== true) throw new Error('請先更新 Supabase 後端以使用分組派題。')
+  }
+
   async function uploadQuestionScreenshot(file: File, request: DispatchRequest) {
     const { type, allowMultiple, promptText, timing, key, maxPins, sentenceMode, shareScreenshot, quizSettings } = request
     const options = request.options
@@ -1028,7 +1060,14 @@ export function PresenterPage() {
     setBusy(true)
     try {
       const supabase = requireSupabase()
+      if (request.targetParticipantIds) await assertGroupDispatchAvailable(request.targetParticipantIds)
       // Reuses the upload the AI already read, when there was one.
+      if (request.writtenAssessment) {
+        const { error: supportError } = await supabase.functions.invoke('presenter-action', {
+          body: { action: 'get_written_grades', sessionId, presenterToken, questionId: crypto.randomUUID() },
+        })
+        if (supportError) throw new Error(await edgeFunctionErrorMessage(supportError, '請先更新 Supabase 後端以使用 AI 問答評分。'))
+      }
       const prepared = await prepareScreenshot(file)
 
       // 配對題 is written here rather than in the dialog and is never drawn on the
@@ -1056,6 +1095,7 @@ export function PresenterPage() {
       const { data, error } = await supabase.functions.invoke('presenter-action', {
         body: type === 'custom_quiz' ? {
           action: 'create_custom_quiz',
+          targetParticipantIds: request.targetParticipantIds,
           sessionId,
           presenterToken,
           screenshotId: prepared.screenshotId,
@@ -1065,6 +1105,7 @@ export function PresenterPage() {
           requestedType: quizSettings?.requestedType || 'random',
         } : {
           action: 'create_question',
+          targetParticipantIds: request.targetParticipantIds,
           sessionId,
           presenterToken,
           screenshotId: prepared.screenshotId,
@@ -1083,12 +1124,14 @@ export function PresenterPage() {
           choices: dispatchKey.choices,
           correctValues: dispatchKey.correctValues,
           promptText,
+          ...(request.writtenAssessment ? { writtenGrading: true, ...request.writtenAssessment } : {}),
           cameraGestureMap: request.cameraGestureMap,
           cameraResult: type === 'camera_poll' ? request.cameraResult : null,
         },
       })
       if (error) throw new Error(await edgeFunctionErrorMessage(error, '截圖派題失敗。'))
       if (!data?.question) throw new Error(data?.message || '建立題目失敗。')
+      if (request.writtenAssessment && !data.question.written_grading) throw new Error('此 Supabase 後端尚未支援 AI 問答評分，請先更新後端。')
       showDispatchedQuestion(data.question as Question)
     } finally {
       setBusy(false)
@@ -1140,23 +1183,27 @@ export function PresenterPage() {
   async function cropCapture(rect: { x: number; y: number; width: number; height: number }) {
     if (!captureSource) return
 
+    const viewport = { width: window.innerWidth, height: window.innerHeight }
+    const content = await window.interactDesktop?.selectionContentBounds?.()
+    const display = captureSource.displayBounds
+
     const image = new Image()
     image.src = captureSource.thumbnailDataUrl
     await image.decode()
 
-    const scaleX = image.naturalWidth / window.innerWidth
-    const scaleY = image.naturalHeight / window.innerHeight
+    if (!content || !display) throw new Error('請重新啟動新版教師端，以取得正確的螢幕座標。')
+    const crop = captureCrop(rect, viewport, content, display, { width: image.naturalWidth, height: image.naturalHeight })
     const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(rect.width * scaleX))
-    canvas.height = Math.max(1, Math.round(rect.height * scaleY))
+    canvas.width = crop.width
+    canvas.height = crop.height
 
     const context = canvas.getContext('2d')
     if (!context) throw new Error('無法建立截圖畫布，請重新截圖。')
 
     context.drawImage(
       image,
-      Math.round(rect.x * scaleX),
-      Math.round(rect.y * scaleY),
+      crop.x,
+      crop.y,
       canvas.width,
       canvas.height,
       0,
@@ -1280,7 +1327,7 @@ export function PresenterPage() {
       ...(created.type === 'board' ? { board_question_id: created.id } : {}),
     } : current)
     setQuestions(current => [
-      ...current.filter(item => item.id !== created.id).map(item => (item.type !== 'board' || created.type === 'board') && item.status === 'active'
+      ...current.filter(item => item.id !== created.id).map(item => created.type !== 'send_screen' && item.type !== 'board' && item.status === 'active'
         ? { ...item, status: 'stopped' as const } : item), created,
     ])
     setQuestion(created)
@@ -1315,6 +1362,7 @@ export function PresenterPage() {
         imageDataUrl,
         options: cameraPollRequest.options,
         gestureMap: cameraPollRequest.cameraGestureMap,
+        cameraMode: cameraPollRequest.cameraPreset === 'poster' ? 'poster' : 'gestures',
         promptText: cameraPollRequest.promptText,
       }, 'AI 姿勢分析失敗。') as { result?: CameraPollResultData }
       if (!data.result) throw new Error('AI 沒有回傳可用的統計。')
@@ -1423,6 +1471,10 @@ export function PresenterPage() {
     })
     if (error) throw error
     if (!data?.question) throw new Error(data?.message || '停止作答失敗。')
+    const stopped = data.question as Question
+    setQuestions(current => current.map(item => item.id === stopped.id ? stopped : item))
+    setQuestion(current => current?.id === stopped.id ? stopped : current)
+    setSubmissionProgress(current => current?.questionId === stopped.id ? { ...current, status: 'stopped' } : current)
   }
 
   // Reopening the question the class is on, so a teacher who stopped it can
@@ -1462,14 +1514,35 @@ export function PresenterPage() {
   // The same question asked again after the class has argued about it. The
   // first round stays put; the comparison is the point.
   async function nextRound() {
-    if (!session?.current_question_id) return
+    if (!question || repeatLock.current) return
+    repeatLock.current = true
+    try {
+    if (question.type === 'camera_poll') {
+      if (!questionScreenshotUrl) throw new Error('找不到原截圖，請重新截圖。')
+      const blob = await (await fetch(questionScreenshotUrl)).blob()
+      setCaptureFile(new File([blob], 'repeat-camera.png', { type: blob.type || 'image/png' }))
+      const request: DispatchRequest = { type: 'camera_poll', options: question.options, promptText: question.prompt_text || '',
+        allowMultiple: false, timing: { prepareSeconds: null, answerSeconds: null }, key: { choices: [], correctValues: [] },
+        sliceCount: null, sliceHasAnswer: false, sentenceMode: false, shareScreenshot: true, maxPins: null,
+        boardFormats: [], boardMaxPosts: null, boardSelfPaced: false, cameraGestureMap: question.camera_gesture_map,
+        cameraPreset: question.camera_result?.mode === 'poster' ? 'poster' : 'choice',
+        targetParticipantIds: question.target_participant_ids || undefined }
+      setCameraPollRequest(request); setCameraPollResult(null); setCameraPollError(''); setControlsOpen(true)
+      if (window.interactDesktop) {
+        localStorage.setItem(`interact:camera-draft:${sessionId}`, JSON.stringify(request))
+        try { await window.interactDesktop.openCameraPoll(sessionId) } catch (error) { cancelCameraPoll(); throw error }
+      }
+      return
+    }
     const presenterToken = getPresenterToken(sessionId)
     if (!presenterToken) throw new Error('找不到講者權限，請重新加入場次。')
     const { data, error } = await requireSupabase().functions.invoke('presenter-action', {
-      body: { action: 'next_round', sessionId, presenterToken, questionId: session.current_question_id },
+      body: { action: 'repeat_assignment', sessionId, presenterToken, questionId: question.id, requestId: crypto.randomUUID() },
     })
     if (error) throw new Error(await edgeFunctionErrorMessage(error, '無法開始新的一輪。'))
     if (!data?.question) throw new Error(data?.message || '無法開始新的一輪。')
+    showDispatchedQuestion(data.question as Question)
+    } finally { repeatLock.current = false }
   }
 
   // Set after the fact as often as up front: the presenter can dispatch an
@@ -1717,18 +1790,19 @@ export function PresenterPage() {
     try {
       const { data, error } = await requireSupabase()
         .from('answers')
-        .select('participant_id')
+        .select('*')
         .eq('session_id', sessionId)
         .eq('question_id', questionId)
       if (error) throw error
 
-      const answeredParticipantIds = new Set((data || []).map((answer) => answer.participant_id))
-      const unansweredIds = onlineParticipants
-        .filter((participant) => !answeredParticipantIds.has(participant.id))
-        .map((participant) => participant.id)
+      const target = questions.find(item => item.id === questionId)
+      const eligible = target?.target_participant_ids
+        ? onlineParticipants.filter(participant => target.target_participant_ids?.includes(participant.id))
+        : onlineParticipants
+      const unansweredIds = optionCandidates((data || []) as Answer[], eligible, target?.answer_round || 1)
 
       if (!unansweredIds.length) {
-        setAnalysisError('目前線上學生皆已作答此題。')
+        setAnalysisError('目前沒有符合本題資格且未作答的線上學員。')
         return
       }
       await invokeLottery(unansweredIds)
@@ -1737,6 +1811,21 @@ export function PresenterPage() {
     } finally {
       setBusy(false)
     }
+  }
+
+  async function drawOption(questionId: string, option: string) {
+    setBusy(true)
+    setAnalysisError('')
+    try {
+      const target = questions.find(item => item.id === questionId)
+      if (!target || !['poll', 'multiple_choice', 'true_false'].includes(target.type)) return
+      const { data, error } = await requireSupabase().from('answers').select('*').eq('session_id', sessionId).eq('question_id', questionId)
+      if (error) throw error
+      const ids = optionCandidates((data || []) as Answer[], onlineParticipants, target.answer_round, option)
+      if (!ids.length) { setAnalysisError('這個選項目前沒有可抽選的線上學生。'); return }
+      await invokeLottery(ids)
+    } catch (error) { setAnalysisError(error instanceof Error ? error.message : '依選項抽籤失敗。') }
+    finally { setBusy(false) }
   }
 
   async function runLottery(candidateIds: string[], emptyMessage: string) {
@@ -1826,12 +1915,14 @@ export function PresenterPage() {
 
   // Same question type and the same result view as a screenshot quiz; only the
   // material Gemini reads is different.
-  async function createFileQuiz(fileId: string, settings: CustomQuizSettings) {
+  async function createFileQuiz(fileId: string, settings: CustomQuizSettings, targetParticipantIds?: string[]) {
     const presenterToken = requirePresenterToken()
     setBusy(true)
     try {
+      if (targetParticipantIds) await assertGroupDispatchAvailable(targetParticipantIds)
       const data = await callPresenter({
         action: 'create_custom_quiz',
+        targetParticipantIds,
         sessionId,
         presenterToken,
         sharedFileId: fileId,
@@ -1946,12 +2037,13 @@ export function PresenterPage() {
     return () => { cancelled = true }
   }, [question?.id, question?.type, sessionId])
 
-  async function startFileCollect(promptText: string) {
+  async function startFileCollect(promptText: string, targetParticipantIds?: string[]) {
     const presenterToken = requirePresenterToken()
     setBusy(true)
     try {
+      if (targetParticipantIds) await assertGroupDispatchAvailable(targetParticipantIds)
       const data = await callPresenter({
-        action: 'create_file_request', sessionId, presenterToken, promptText,
+        action: 'create_file_request', sessionId, presenterToken, promptText, targetParticipantIds,
       }, '無法派送檔案上傳。')
       setCollectQuestion(data.question as Question)
       if (!data?.question) throw new Error('未回傳上傳作答題目。')
@@ -2140,6 +2232,7 @@ export function PresenterPage() {
           captionError={captionError}
           onlineCount={onlineParticipants.length}
           raisedCount={raisedCount}
+          submission={submission}
           onLowerHands={() => void lowerHands()}
           session={session}
           onDrawLottery={drawLottery}
@@ -2173,8 +2266,9 @@ export function PresenterPage() {
         />
         {question?.type === 'camera_poll' ? <CameraPollResult question={question} /> : question?.type === 'custom_quiz' ? (
           <CustomQuizResult
+            onNextRound={nextRound}
             anonymousEnabled={session.anonymous_enabled}
-            onlineCount={onlineParticipants.length}
+            onlineCount={question.target_participant_ids?.length ?? onlineParticipants.length}
             question={question}
             results={quizResults}
             isCurrentQuestion={question?.id === session.current_question_id}
@@ -2195,7 +2289,7 @@ export function PresenterPage() {
           fileResponses={questionFileResponses}
           gradeProgress={gradeProgress}
           isCurrentQuestion={question?.id === session.current_question_id}
-          onlineCount={onlineParticipants.length}
+          onlineCount={resultOnlineCount}
           question={question}
           screenshotUrl={questionScreenshotUrl}
           onAnalyze={analyzeQuestion}
@@ -2205,6 +2299,7 @@ export function PresenterPage() {
             setAnalysisError(error instanceof Error ? error.message : 'AI 批改失敗。')
           })}
           onDrawUnanswered={drawUnanswered}
+          onDrawOption={drawOption}
           onNextRound={nextRound}
           onRecallQuestion={recallQuestion}
           onSetCorrectAnswer={setCorrectAnswer}
@@ -2259,6 +2354,7 @@ export function PresenterPage() {
         </div>
       )}
       <QuestionEditor
+        groupRoster={{ sessionId, participants, manual: session.classroom_groups }}
         error={analysisError}
         open={editorOpen}
         previewUrl={capturePreviewUrl}
@@ -2272,6 +2368,7 @@ export function PresenterPage() {
         error={cameraPollError}
         gestureMap={cameraPollRequest?.cameraGestureMap || []}
         open={Boolean(cameraPollRequest) && !window.interactDesktop}
+        posterMode={cameraPollRequest?.cameraPreset === 'poster'}
         options={cameraPollRequest?.options || []}
         result={cameraPollResult}
         onAnalyze={(imageDataUrl) => void analyzeCameraPoll(imageDataUrl)}
@@ -2284,6 +2381,7 @@ export function PresenterPage() {
       />
       {fileTransferOpen && (
         <FileTransferModal
+          groupRoster={{ sessionId, participants, manual: session.classroom_groups }}
           busy={busy}
           collectQuestion={collectQuestion}
           fileBusyId={fileBusyId}

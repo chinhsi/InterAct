@@ -9,6 +9,8 @@ function moduleAt(file, globals = {}) {
   return exports
 }
 const { createClassroomReadCache, classroomRetryDelay } = moduleAt('src/lib/classroomReadCache.ts')
+const { screenDispatchQuestion, supportingScreenQuestion } = moduleAt('src/lib/screenDispatch.ts')
+const { classroomChanges } = moduleAt('src/lib/classroomBroadcast.ts')
 const text = fs.readFileSync('src/routes/ParticipantPage.tsx', 'utf8')
 const tree = ts.createSourceFile('page.tsx', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const nodes = []
@@ -25,7 +27,7 @@ const baseTables = ['sessions', 'participants', 'exit_tickets', 'shared_contents
 let clock = 0, baseReads = 0, detailReads = 0
 function client(index) {
   const state = {}, session = { id: `session-${index}`, status: 'active', current_question_id: 'quiz', board_question_id: 'board' }
-  const context = { Error, Date, console, locale: 'zh-TW', sessionId: session.id, participantId: `student-${index}`, participantToken: 'token',
+  const context = { screenDispatchQuestion, supportingScreenQuestion, Error, Date, console, locale: 'zh-TW', sessionId: session.id, participantId: `student-${index}`, participantToken: 'token',
     isSupabaseConfigured: true, navigator: { onLine: true }, participantRevision: { current: { current: () => 0, accepts: () => true, changed() {} } },
     loadSequence: { current: 0 }, goneSessionId: { current: '' }, loadedQuizQuestionId: { current: '' }, handMutation: { current: false },
     coalescedLoad: { current: fn => fn() }, readCache: { current: createClassroomReadCache(() => clock) }, useCallback: fn => fn,
@@ -34,14 +36,18 @@ function client(index) {
   for (const name of setterNames) context[name] = value => { const key = name.slice(3); state[key] = typeof value === 'function' ? value(state[key]) : value }
   context.requireSupabase = () => ({ from: table => {
     const filters = {}
-    const q = { select: () => q, eq: (key, value) => { filters[key] = value; return q }, order: () => q, limit: () => q, in: () => q,
+    const q = { select: () => q, eq: (key, value) => { filters[key] = value; return q }, order: () => q, limit: () => q, in: (key, values) => { filters[key] = values; return q },
       single: () => q, maybeSingle: () => q, then: resolve => {
         if (baseTables.includes(table)) baseReads++; else detailReads++
-        const questions = [{ id: session.current_question_id, type: 'custom_quiz', status: 'active', answer_round: 1, screenshot_id: 'shot' },
+        const questions = context.fixtureQuestions || [{ id: session.current_question_id, type: 'custom_quiz', status: 'active', answer_round: 1, screenshot_id: 'shot' },
           { id: 'board', type: 'board', status: 'active', screenshot_id: 'board-shot', share_screenshot: true }]
         const data = table === 'sessions' ? session : table === 'participants' ? { id: context.participantId }
           : table === 'questions' ? (filters.id ? questions.find(q => q.id === filters.id) : questions)
-          : table === 'screenshots' ? { id: filters.id, public_url: 'fixture.png' } : []
+          : table === 'screenshots' ? (
+            Array.isArray(filters.id)
+              ? filters.id.map(id => ({ id, public_url: 'fixture.png' }))
+              : { id: filters.id, public_url: 'fixture.png' }
+          ) : []
         return Promise.resolve({ data: structuredClone(data), error: null }).then(resolve)
       } }
     return q
@@ -76,7 +82,56 @@ async function main() {
   const baseline = 200 * 60 * baseTables.length
   assert(baseReads < baseline * .15, `${baseReads}/${baseline}: repeated grading must reuse shared datasets`)
   const model = { simulatedStudents: 200, refreshesEach: 60, baselineBaseReads: baseline, cachedBaseReads: baseReads, cachedDetailReads: detailReads, reductionPercent: Math.round((1 - baseReads / baseline) * 100) }
-  for (const c of clients) assert.equal(c.state.BoardQuestion.status, 'active', 'The discussion board stays open')
+  for (const c of clients) assert.equal(c.state.BoardQuestions[0].status, 'active', 'The discussion board stays open')
+  const discussion = client(998)
+  discussion.session.current_question_id = 'new-poll'
+  discussion.session.board_question_id = 'second-board'
+  discussion.context.fixtureQuestions = [
+    { id: 'old-poll', type: 'poll', status: 'stopped' },
+    { id: 'first-board', type: 'board', status: 'active', screenshot_id: 'first-shot', share_screenshot: true },
+    { id: 'second-board', type: 'board', status: 'active', screenshot_id: 'second-shot', share_screenshot: true },
+    { id: 'new-poll', type: 'poll', status: 'active' },
+  ]
+  await discussion.context.load()
+  assert.equal(discussion.state.Question.id, 'new-poll')
+  assert.deepEqual(Array.from(discussion.state.BoardQuestions, board => board.id), ['first-board', 'second-board'])
+  assert.deepEqual(Object.keys(discussion.state.QuestionScreenshots), ['first-shot', 'second-shot'])
+  assert.equal(discussion.state.HistoryAnswers.length, 0)
+  assert.equal(discussion.state.HistoryQuestions.find(question => question.id === 'old-poll')?.status, 'stopped')
+  const targeted = client(997)
+  targeted.session.current_question_id = 'group-poll'
+  targeted.context.fixtureQuestions = [
+    { id: 'group-poll', type: 'poll', status: 'active', target_participant_ids: ['student-997'] },
+    { id: 'other-poll', type: 'poll', status: 'stopped', target_participant_ids: ['student-998'] },
+    { id: 'my-board', type: 'board', status: 'active', target_participant_ids: ['student-997'] },
+    { id: 'other-board', type: 'board', status: 'active', target_participant_ids: ['student-998'] },
+  ]
+  await targeted.context.load()
+  assert.equal(targeted.state.Question.id, 'group-poll')
+  assert.deepEqual(Array.from(targeted.state.BoardQuestions, board => board.id), ['my-board'])
+  assert.deepEqual(Array.from(targeted.state.HistoryQuestions, item => item.id), ['group-poll'])
+  const outside = client(996)
+  outside.session.current_question_id = 'group-poll'
+  outside.context.fixtureQuestions = targeted.context.fixtureQuestions
+  await outside.context.load()
+  assert.equal(outside.state.Question, null)
+  assert.equal(outside.state.BoardQuestions.length, 0)
+  assert.equal(outside.state.HistoryQuestions.length, 0)
+  const supplement = client(999)
+  supplement.context.fixtureQuestions = [
+    { id: 'quiz', type: 'custom_quiz', status: 'active', created_at: '2026-11-12T01:00:00Z', screenshot_id: 'shot' },
+    { id: 'screen', type: 'send_screen', status: 'active', created_at: '2026-11-12T02:00:00Z', screenshot_id: 'new-shot' },
+  ]
+  supplement.session.current_question_id = 'screen'
+  await supplement.context.load()
+  assert.equal(supplement.state.Question.id, 'quiz', 'Screenshot must not replace the unfinished quiz')
+  assert.equal(supplement.state.SupportingScreen.id, 'new-shot')
+  assert.equal(supplement.state.Screenshot.id, 'shot', 'Original question retains its own image')
+  supplement.session.current_question_id = 'quiz'
+  supplement.context.readCache.current.invalidate()
+  await supplement.context.load()
+  assert.equal(supplement.state.Question.id, 'quiz')
+  assert.equal(supplement.state.SupportingScreen.id, 'new-shot', 'Keep teacher controls aimed at the real activity')
   // Real Realtime handlers must bypass TTL immediately, not wait a minute.
   const c = clients[0], handlers = []
   const channel = { on: (_kind, filter, fn) => { handlers.push({ filter, fn }); return channel }, subscribe: () => channel }
@@ -87,9 +142,12 @@ async function main() {
   c.context.refreshParticipantRow = () => {}
   c.context.pageVisible = true
   c.context.sessionGone = false
+  c.context.broadcastSync = false
+  c.context.classroomChanges = classroomChanges
+  c.context.classroomReconnect = { current: { subscribed() {} } }
   const db = c.context.requireSupabase()
   c.context.requireSupabase = () => ({ ...db, channel: () => channel, removeChannel() {} })
-  const effect = nodes.find(n => ts.isCallExpression(n) && n.expression.getText(tree) === 'useEffect' && n.getText(tree).includes('.channel(`participant:${'))
+  const effect = nodes.find(n => ts.isCallExpression(n) && n.expression.getText(tree) === 'useEffect' && n.getText(tree).includes('const channel = classroomChanges('))
   vm.runInContext(compile(effect.getText(tree)), c.context)
   const lifecycle = nodes.find(n => ts.isCallExpression(n) && n.expression.getText(tree) === 'useEffect' && n.getText(tree).includes('.channel(`participant-session:'))
   vm.runInContext(compile(lifecycle.getText(tree)), c.context)

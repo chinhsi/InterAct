@@ -1,6 +1,7 @@
+import { ManualClassroomGroups } from '../components/ManualClassroomGroups'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { ArrowDownWideNarrow, CircleCheck, ClipboardList, Hand, Plus, UserMinus, Users, X } from 'lucide-react'
+import { ArrowDownWideNarrow, CircleCheck, ClipboardList, Hand, Network, Plus, UserMinus, Users, X } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { RosterManager } from '../components/RosterManager'
 import { getPresenterToken } from '../lib/presenterAuth'
@@ -59,6 +60,7 @@ export function RosterPage() {
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [sort, setSort] = useState<SortMode>('engagement')
   const [roster, setRoster] = useState<ClassRoster | null>(null)
+  const [groupsOpen, setGroupsOpen] = useState(false)
   const [managerOpen, setManagerOpen] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [pendingRemoval, setPendingRemoval] = useState<{ id: string; name: string } | null>(null)
@@ -176,6 +178,7 @@ export function RosterPage() {
     for (const table of ['answers', 'messages', 'questions', 'session_events', 'participant_points', 'board_posts']) {
       channel.on('postgres_changes', { event: '*', schema: 'interact', table, filter: `session_id=eq.${sessionId}` }, scheduleLoad)
     }
+    channel.on('postgres_changes', { event: 'UPDATE', schema: 'interact', table: 'sessions', filter: `id=eq.${sessionId}` }, scheduleLoad)
     channel.subscribe()
     // Attention is reported on a heartbeat rather than as a row change, so the
     // figures need a nudge to stay current.
@@ -364,6 +367,8 @@ export function RosterPage() {
       <header className="roster-heading">
         <h1><Users size={17} />線上名單</h1>
         <span className="roster-heading-actions">
+          <button aria-label="手動分組" aria-expanded={groupsOpen} className="icon-button ghost-button" title="手動分組" type="button"
+            onClick={() => setGroupsOpen(open => !open)}><Network size={18} /></button>
           <button
             aria-label="匯入與編輯學員名單"
             className="icon-button ghost-button"
@@ -406,6 +411,10 @@ export function RosterPage() {
         </button>
       </div>
 
+      {groupsOpen && <ManualClassroomGroups key={sessionId} sessionId={sessionId} participants={participants} onlineIds={onlineParticipantIds}
+        state={session?.classroom_groups}
+        onUpdate={groups => setSession(current => current ? { ...current, classroom_groups: groups } : current)} />}
+
       {activeQuestion && (
         <p className="roster-hint">派題中：未作答者以橘色標示</p>
       )}
@@ -416,6 +425,7 @@ export function RosterPage() {
           {sortedRows.map((row) => {
             const participation = row.participation
             const pending = Boolean(activeQuestion) && row.online
+              && (!activeQuestion?.target_participant_ids || Boolean(participation && activeQuestion.target_participant_ids.includes(participation.participant.id)))
               && !participation?.answeredQuestionIds.has(activeQuestion?.id || '')
             // Away for a stretch rather than a moment between tabs.
             const distracted = row.online && (participation?.awayMs || 0) >= 2 * 60_000

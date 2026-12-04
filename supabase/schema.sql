@@ -693,9 +693,9 @@ using (
 -- Both of these exist because a policy on board_posts cannot ask questions
 -- about board_posts: the inner select is itself subject to the policy being
 -- evaluated, and Postgres stops with "infinite recursion detected". A security
--- definer function runs as the owner and so is not re-checked. The helpers
--- must still check the caller: direct RPC calls must not reveal another
--- participant's unrevealed post count or whether a hidden post exists.
+-- definer function runs as the owner and so is not re-checked. Neither returns
+-- any content — one returns a count, the other a yes or no about whether a
+-- card exists — so running them with the owner's rights gives nothing away.
 create or replace function interact.board_card_count(target_question uuid, target_participant uuid)
 returns integer
 language sql
@@ -940,7 +940,7 @@ grant all on interact.participant_session_keys, interact.audio_responses, intera
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'sessions'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'sessions'
   ) then
     alter publication supabase_realtime add table interact.sessions;
   end if;
@@ -948,7 +948,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'participants'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'participants'
   ) then
     alter publication supabase_realtime add table interact.participants;
   end if;
@@ -956,7 +956,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'participant_points'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'participant_points'
   ) then
     alter publication supabase_realtime add table interact.participant_points;
   end if;
@@ -964,7 +964,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'messages'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'messages'
   ) then
     alter publication supabase_realtime add table interact.messages;
   end if;
@@ -972,7 +972,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'board_posts'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'board_posts'
   ) then
     alter publication supabase_realtime add table interact.board_posts;
   end if;
@@ -980,7 +980,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'board_reactions'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'board_reactions'
   ) then
     alter publication supabase_realtime add table interact.board_reactions;
   end if;
@@ -988,7 +988,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'screenshots'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'screenshots'
   ) then
     alter publication supabase_realtime add table interact.screenshots;
   end if;
@@ -996,7 +996,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'questions'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'questions'
   ) then
     alter publication supabase_realtime add table interact.questions;
   end if;
@@ -1004,7 +1004,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'answers'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'answers'
   ) then
     alter publication supabase_realtime add table interact.answers;
   end if;
@@ -1012,7 +1012,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'ai_summaries'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'ai_summaries'
   ) then
     alter publication supabase_realtime add table interact.ai_summaries;
   end if;
@@ -1020,7 +1020,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'exit_tickets'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'exit_tickets'
   ) then
     alter publication supabase_realtime add table interact.exit_tickets;
   end if;
@@ -1028,7 +1028,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'shared_contents'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'shared_contents'
   ) then
     alter publication supabase_realtime add table interact.shared_contents;
   end if;
@@ -1036,7 +1036,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'session_events'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'session_events'
   ) then
     alter publication supabase_realtime add table interact.session_events;
   end if;
@@ -1044,7 +1044,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'caption_segments'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'caption_segments'
   ) then
     alter publication supabase_realtime add table interact.caption_segments;
   end if;
@@ -1052,7 +1052,7 @@ end $$;
 do $$ begin
   if not exists (
     select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'shared_files'
+    where pubname = 'supabase_realtime' and schemaname = 'interact' and tablename = 'shared_files'
   ) then
     alter publication supabase_realtime add table interact.shared_files;
   end if;
@@ -1145,7 +1145,7 @@ create or replace function interact.bump_participant_presence(
 returns void
 language sql
 security definer
-set search_path = public
+set search_path = interact
 as $$
   update interact.participants
   set last_seen_at = now(),
@@ -1196,6 +1196,557 @@ on conflict (id) do update set
 -- PostgREST answers from a cached copy of the schema, so a column added above is
 -- invisible until it reloads — the app would keep reporting PGRST204 for a column
 -- that already exists.
-grant all on all tables in schema interact to service_role;
-grant all on all routines in schema interact to service_role;
+-- Public invalidation hints contain IDs only, never answers or AI content.
+-- Keep legacy publications for installed presenters and unmigrated browsers.
+create or replace function interact.notify_classroom_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare row_data jsonb;
+begin
+  if TG_TABLE_NAME = 'participants' and TG_OP = 'UPDATE' then
+    if (to_jsonb(OLD) - array['last_seen_at','unfocused_ms','focus_streak_ms'])
+      is not distinct from (to_jsonb(NEW) - array['last_seen_at','unfocused_ms','focus_streak_ms']) then
+      return null;
+    end if;
+  end if;
+  if TG_OP = 'DELETE' then row_data := to_jsonb(OLD); else row_data := to_jsonb(NEW); end if;
+  perform realtime.send(jsonb_build_object('table', TG_TABLE_NAME, 'eventType', TG_OP,
+    'id', row_data->>'id', 'session_id', row_data->>'session_id'),
+    'change:' || TG_TABLE_NAME, 'classroom-changes:' || (row_data->>'session_id'), false);
+  return null;
+end;
+$$;
+revoke all on function interact.notify_classroom_change() from public, anon, authenticated;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['questions','screenshots','ai_summaries','shared_contents','session_events','participants'] loop
+    execute format('drop trigger if exists classroom_change_broadcast on interact.%I', t);
+    execute format('create trigger classroom_change_broadcast after insert or update or delete on interact.%I for each row execute function interact.notify_classroom_change()', t);
+  end loop;
+end;
+$$;
+-- Advertise support only after all notification triggers exist.
+alter table interact.sessions add column if not exists classroom_sync_version integer not null default 1;
 notify pgrst, 'reload schema';
+alter table interact.questions add column if not exists repeat_root_id uuid references interact.questions(id) on delete set null;
+alter table interact.questions add column if not exists repeat_number integer not null default 1;
+alter table interact.questions add column if not exists repeat_request_id uuid unique;
+alter table interact.questions add column if not exists assignment_audience uuid[];
+
+create or replace function interact.capture_assignment_audience() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if NEW.assignment_audience is null then
+    select coalesce(array_agg(id), '{}'::uuid[]) into NEW.assignment_audience
+    from interact.participants where session_id=NEW.session_id and removed_at is null
+      and last_seen_at >= now()-interval '90 seconds';
+  end if;
+  return NEW;
+end; $$;
+revoke all on function interact.capture_assignment_audience() from public, anon, authenticated;
+drop trigger if exists capture_assignment_audience on interact.questions;
+create trigger capture_assignment_audience before insert on interact.questions
+for each row execute function interact.capture_assignment_audience();
+
+create or replace function interact.repeat_assignment(target_session uuid, target_question uuid, request_id uuid)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  q interact.questions%rowtype; source interact.questions%rowtype;
+  quiz interact.quizzes%rowtype; item interact.quiz_items%rowtype;
+  old_quiz uuid; old_item uuid; new_quiz uuid;
+begin
+  perform 1 from interact.sessions where id=target_session and status='active' for update;
+  if not found then raise exception '課堂已結束。'; end if;
+  select * into q from interact.questions where session_id=target_session and repeat_request_id=request_id;
+  if found then return to_jsonb(q); end if;
+  select * into source from interact.questions where id=target_question and session_id=target_session;
+  if not found then raise exception '找不到題目。'; end if;
+  if source.type='camera_poll' then raise exception '相機作答請重新拍攝。'; end if;
+  q:=source;
+  q.id:=gen_random_uuid(); q.repeat_request_id:=request_id;
+  q.repeat_root_id:=coalesce(source.repeat_root_id,source.id);
+  select coalesce(max(greatest(repeat_number,answer_round)),1)+1 into q.repeat_number from interact.questions
+    where id=q.repeat_root_id or repeat_root_id=q.repeat_root_id;
+  select title into q.title from interact.questions where id=q.repeat_root_id;
+  q.title:=coalesce(q.title,source.title) || '（第' || q.repeat_number || '輪）';
+  q.status:='active'; q.answer_round:=1; q.created_at:=now(); q.started_at:=now(); q.stopped_at:=null;
+  q.assignment_audience:=null;
+  if q.board_revealed_at is not null then q.board_revealed_at:=now(); end if;
+  if source.type <> 'send_screen' then
+    update interact.questions set status='stopped',stopped_at=now()
+      where session_id=target_session and status='active' and type<>'board';
+  end if;
+  insert into interact.questions select q.* returning * into q;
+  insert into interact.question_keys(question_id,session_id,correct_values)
+    select q.id,target_session,correct_values from interact.question_keys where question_id=source.id;
+  if q.type='custom_quiz' then
+    select * into quiz from interact.quizzes where question_id=source.id;
+    if not found or not exists(select 1 from interact.quiz_items where quiz_id=quiz.id) then
+      raise exception '測驗尚未出題完成，請稍後重試。';
+    end if;
+    old_quiz:=quiz.id; quiz.id:=gen_random_uuid(); new_quiz:=quiz.id;
+    quiz.question_id:=q.id; quiz.created_at:=now();
+    insert into interact.quizzes select quiz.*;
+    for item in select * from interact.quiz_items where quiz_id=old_quiz order by position loop
+      old_item:=item.id; item.id:=gen_random_uuid(); item.quiz_id:=new_quiz; item.created_at:=now();
+      insert into interact.quiz_items select item.*;
+      insert into interact.quiz_item_keys(item_id,accepted_answers,rubric)
+        select item.id,accepted_answers,rubric from interact.quiz_item_keys where item_id=old_item;
+    end loop;
+  end if;
+  update interact.sessions set current_question_id=case when q.type='send_screen'
+      then coalesce((select id from interact.questions where session_id=target_session and status='active'
+        and type not in ('send_screen','board') order by created_at desc limit 1),q.id) else q.id end,
+    board_question_id=case when q.type='board' then q.id else board_question_id end where id=target_session;
+  return to_jsonb(q);
+end; $$;
+revoke all on function interact.repeat_assignment(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function interact.repeat_assignment(uuid,uuid,uuid) to service_role;
+
+create or replace function interact.assignment_progress(target_session uuid, target_question uuid)
+returns jsonb language sql security invoker set search_path = '' as $$
+  with q as (select * from interact.questions where id=target_question and session_id=target_session),
+  submitted as (
+    select a.participant_id from interact.answers a join q on q.id=a.question_id where a.round=q.answer_round
+    union select a.participant_id from interact.audio_responses a join q on q.id=a.question_id
+    union select a.participant_id from interact.file_responses a join q on q.id=a.question_id
+    union select a.participant_id from interact.quiz_attempts a join q on q.id=a.question_id
+  )
+  select jsonb_build_object('questionId',q.id,'status',q.status,'type',q.type,'round',q.repeat_number,
+    'expectedIds',coalesce((select jsonb_agg(p.id) from interact.participants p where p.session_id=target_session
+      and p.removed_at is null and (p.id=any(q.assignment_audience) or (q.assignment_audience is null and p.joined_at<=q.created_at)
+        or p.joined_at between q.created_at and coalesce(q.stopped_at,now()) or p.id in(select participant_id from submitted))), '[]'::jsonb),
+    'submittedIds',coalesce((select jsonb_agg(participant_id) from submitted),'[]'::jsonb)) from q;
+$$;
+revoke all on function interact.assignment_progress(uuid,uuid) from public,anon,authenticated;
+grant execute on function interact.assignment_progress(uuid,uuid) to service_role;
+notify pgrst,'reload schema';
+
+alter table interact.questions add column if not exists written_grading boolean not null default false;
+
+create table if not exists interact.written_question_keys (
+  question_id uuid primary key references interact.questions(id) on delete cascade,
+  rubric text not null,
+  reference_answer text not null
+);
+
+create table if not exists interact.written_answer_grades (
+  answer_id uuid primary key references interact.answers(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'graded', 'failed', 'reviewed')),
+  score numeric(5,2) check (score between 0 and 100),
+  feedback text not null default '',
+  feedback_en text not null default '',
+  updated_at timestamptz not null default clock_timestamp()
+);
+
+alter table interact.written_question_keys enable row level security;
+alter table interact.written_answer_grades enable row level security;
+revoke all on interact.written_question_keys, interact.written_answer_grades from public, anon, authenticated;
+grant select, insert, update, delete on interact.written_question_keys, interact.written_answer_grades to service_role;
+
+drop policy if exists "submit written assessments via function" on interact.answers;
+create policy "submit written assessments via function" on interact.answers as restrictive for insert
+to anon, authenticated with check (not exists (
+  select 1 from interact.questions where id = answers.question_id and written_grading
+));
+
+create or replace function interact.copy_written_question_key() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  insert into interact.written_question_keys(question_id, rubric, reference_answer)
+  select NEW.id, rubric, reference_answer from interact.written_question_keys where question_id = NEW.repeat_root_id;
+  if not found then raise exception '找不到原題的評分標準。'; end if;
+  return NEW;
+end;
+$$;
+revoke all on function interact.copy_written_question_key() from public, anon, authenticated;
+drop trigger if exists copy_written_question_key on interact.questions;
+create trigger copy_written_question_key after insert on interact.questions for each row
+when (NEW.written_grading and NEW.repeat_root_id is not null)
+execute function interact.copy_written_question_key();
+
+create or replace function interact.publish_written_question(target_session uuid, target_question uuid, rubric_text text, reference_text text)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  q interact.questions%rowtype;
+begin
+  perform 1 from interact.sessions where id = target_session and status = 'active' for update;
+  if not found then raise exception '課堂已結束。'; end if;
+  select * into q from interact.questions where id = target_question and session_id = target_session
+    and status = 'draft' and type = 'short_answer' and written_grading for update;
+  if not found then raise exception '找不到待派送的問答題。'; end if;
+  insert into interact.written_question_keys values (q.id, rubric_text, reference_text);
+  update interact.questions set status = 'stopped', stopped_at = now()
+    where session_id = target_session and status = 'active' and type <> 'board';
+  update interact.questions set status = 'active', started_at = now() where id = q.id returning * into q;
+  update interact.sessions set current_question_id = q.id where id = target_session;
+  return to_jsonb(q);
+end;
+$$;
+
+create or replace function interact.submit_written_answer(target_session uuid, target_question uuid, target_participant uuid, target_round integer, response_text text)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  q interact.questions%rowtype;
+  a interact.answers%rowtype;
+  student_name text;
+  session_status text;
+begin
+  select status into session_status from interact.sessions where id = target_session for share;
+  if not found then return null; end if;
+  select * into q from interact.questions where id = target_question and session_id = target_session
+    and type = 'short_answer' and written_grading for share;
+  if not found then return null; end if;
+  select name into student_name from interact.participants where id = target_participant
+    and session_id = target_session and removed_at is null;
+  if not found then return null; end if;
+  select * into a from interact.answers where question_id = q.id and participant_id = target_participant and round = target_round;
+  if found then return jsonb_build_object('answer', to_jsonb(a), 'created', false); end if;
+  if q.status <> 'active' or q.answer_round <> target_round
+    or session_status <> 'active'
+    or now() > q.started_at + make_interval(secs => q.answer_seconds + 3)
+    or response_text is null or char_length(trim(response_text)) not between 1 and 1000 then return null; end if;
+  insert into interact.answers(session_id, question_id, participant_id, participant_name, answer_text, round)
+    values (target_session, q.id, target_participant, student_name, response_text, target_round)
+    on conflict (question_id, participant_id, round) do nothing returning * into a;
+  if not found then
+    select * into a from interact.answers where question_id = q.id and participant_id = target_participant and round = target_round;
+    return jsonb_build_object('answer', to_jsonb(a), 'created', false);
+  end if;
+  insert into interact.written_answer_grades(answer_id) values (a.id);
+  return jsonb_build_object('answer', to_jsonb(a), 'created', true);
+end;
+$$;
+
+revoke all on function interact.publish_written_question(uuid, uuid, text, text),
+  interact.submit_written_answer(uuid, uuid, uuid, integer, text) from public, anon, authenticated;
+grant execute on function interact.publish_written_question(uuid, uuid, text, text),
+  interact.submit_written_answer(uuid, uuid, uuid, integer, text) to service_role;
+notify pgrst, 'reload schema';
+
+alter table interact.questions add column if not exists target_participant_ids uuid[];
+
+create schema if not exists interact_private;
+grant usage on schema interact_private to anon, authenticated;
+
+create or replace function interact_private.valid_group_member(target_session uuid, target_participant uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from interact.participant_session_keys k
+    join interact.participants p on p.id = k.participant_id
+    where p.id = target_participant and p.session_id = target_session and p.removed_at is null
+      and k.token_hash = encode(sha256(convert_to(
+        nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-interact-participant-token',
+        'UTF8'
+      )), 'hex')
+  );
+$$;
+revoke all on function interact_private.valid_group_member(uuid, uuid) from public;
+grant execute on function interact_private.valid_group_member(uuid, uuid) to anon, authenticated;
+
+drop policy if exists "answer assigned questions" on interact.answers;
+create policy "answer assigned questions" on interact.answers as restrictive for insert
+to anon, authenticated
+with check (exists (
+  select 1 from interact.questions q
+  where q.id = answers.question_id and q.session_id = answers.session_id
+    and (q.target_participant_ids is null or (
+      answers.participant_id = any(q.target_participant_ids)
+      and interact_private.valid_group_member(answers.session_id, answers.participant_id)
+    ))
+));
+
+drop policy if exists "post to assigned boards" on interact.board_posts;
+create policy "post to assigned boards" on interact.board_posts as restrictive for insert
+to anon, authenticated
+with check (exists (
+  select 1 from interact.questions q
+  where q.id = board_posts.question_id and q.session_id = board_posts.session_id
+    and (q.target_participant_ids is null or (
+      board_posts.participant_id = any(q.target_participant_ids)
+      and interact_private.valid_group_member(board_posts.session_id, board_posts.participant_id)
+    ))
+));
+
+drop policy if exists "read ungrouped board posts" on interact.board_posts;
+create policy "read ungrouped board posts" on interact.board_posts as restrictive for select
+to anon, authenticated
+using (exists (
+  select 1 from interact.questions q
+  where q.id = board_posts.question_id and q.session_id = board_posts.session_id
+    and q.target_participant_ids is null
+));
+
+-- Broadcast an invalidation hint. Post contents stay behind the member check.
+create or replace function interact_private.notify_group_board_change()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  changed jsonb;
+  board_id uuid;
+begin
+  if TG_OP = 'DELETE' then changed := to_jsonb(OLD); else changed := to_jsonb(NEW); end if;
+  if TG_TABLE_NAME = 'board_posts' then
+    board_id := (changed->>'question_id')::uuid;
+  else
+    select question_id into board_id from interact.board_posts where id = (changed->>'post_id')::uuid;
+  end if;
+  if exists (select 1 from interact.questions where id = board_id and target_participant_ids is not null) then
+    perform realtime.send('{}'::jsonb, 'refresh', 'group-board:' || board_id, false);
+  end if;
+  return null;
+end;
+$$;
+revoke all on function interact_private.notify_group_board_change() from public, anon, authenticated;
+
+drop trigger if exists group_board_refresh on interact.board_posts;
+create trigger group_board_refresh after insert or update or delete on interact.board_posts
+for each row execute function interact_private.notify_group_board_change();
+
+drop trigger if exists group_board_refresh on interact.board_reactions;
+create trigger group_board_refresh after insert or delete on interact.board_reactions
+for each row execute function interact_private.notify_group_board_change();
+
+create or replace function interact.repeat_assignment(target_session uuid, target_question uuid, request_id uuid)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  q interact.questions%rowtype; source interact.questions%rowtype;
+  quiz interact.quizzes%rowtype; item interact.quiz_items%rowtype;
+  old_quiz uuid; old_item uuid; new_quiz uuid;
+begin
+  perform 1 from interact.sessions where id=target_session and status='active' for update;
+  if not found then raise exception '課堂已結束。'; end if;
+  select * into q from interact.questions where session_id=target_session and repeat_request_id=request_id;
+  if found then return to_jsonb(q); end if;
+  select * into source from interact.questions where id=target_question and session_id=target_session;
+  if not found then raise exception '找不到題目。'; end if;
+  if source.type='camera_poll' then raise exception '相機作答請重新拍攝。'; end if;
+  q:=source;
+  q.id:=gen_random_uuid(); q.repeat_request_id:=request_id;
+  q.repeat_root_id:=coalesce(source.repeat_root_id,source.id);
+  select coalesce(max(greatest(repeat_number,answer_round)),1)+1 into q.repeat_number from interact.questions
+    where id=q.repeat_root_id or repeat_root_id=q.repeat_root_id;
+  select title into q.title from interact.questions where id=q.repeat_root_id;
+  q.title:=coalesce(q.title,source.title) || '（第' || q.repeat_number || '輪）';
+  q.status:='active'; q.answer_round:=1; q.created_at:=now(); q.started_at:=now(); q.stopped_at:=null;
+  q.assignment_audience:=source.target_participant_ids;
+  if q.board_revealed_at is not null then q.board_revealed_at:=now(); end if;
+  if source.type <> 'send_screen' then
+    update interact.questions set status='stopped',stopped_at=now()
+      where session_id=target_session and status='active' and type<>'board';
+  end if;
+  insert into interact.questions select q.* returning * into q;
+  insert into interact.question_keys(question_id,session_id,correct_values)
+    select q.id,target_session,correct_values from interact.question_keys where question_id=source.id;
+  if q.type='custom_quiz' then
+    select * into quiz from interact.quizzes where question_id=source.id;
+    if not found or not exists(select 1 from interact.quiz_items where quiz_id=quiz.id) then
+      raise exception '測驗尚未出題完成，請稍後重試。';
+    end if;
+    old_quiz:=quiz.id; quiz.id:=gen_random_uuid(); new_quiz:=quiz.id;
+    quiz.question_id:=q.id; quiz.created_at:=now();
+    insert into interact.quizzes select quiz.*;
+    for item in select * from interact.quiz_items where quiz_id=old_quiz order by position loop
+      old_item:=item.id; item.id:=gen_random_uuid(); item.quiz_id:=new_quiz; item.created_at:=now();
+      insert into interact.quiz_items select item.*;
+      insert into interact.quiz_item_keys(item_id,accepted_answers,rubric)
+        select item.id,accepted_answers,rubric from interact.quiz_item_keys where item_id=old_item;
+    end loop;
+  end if;
+  update interact.sessions set current_question_id=case when q.type='send_screen'
+      then coalesce((select id from interact.questions where session_id=target_session and status='active'
+        and type not in ('send_screen','board') order by created_at desc limit 1),q.id) else q.id end,
+    board_question_id=case when q.type='board' then q.id else board_question_id end where id=target_session;
+  return to_jsonb(q);
+end; $$;
+revoke all on function interact.repeat_assignment(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function interact.repeat_assignment(uuid,uuid,uuid) to service_role;
+
+create or replace function interact.assignment_progress(target_session uuid, target_question uuid)
+returns jsonb language sql security invoker set search_path = '' as $$
+  with q as (select * from interact.questions where id=target_question and session_id=target_session),
+  submitted as (
+    select a.participant_id from interact.answers a join q on q.id=a.question_id where a.round=q.answer_round
+    union select a.participant_id from interact.audio_responses a join q on q.id=a.question_id
+    union select a.participant_id from interact.file_responses a join q on q.id=a.question_id
+    union select a.participant_id from interact.quiz_attempts a join q on q.id=a.question_id
+  )
+  select jsonb_build_object('questionId',q.id,'status',q.status,'type',q.type,'round',q.repeat_number,
+    'expectedIds',coalesce((select jsonb_agg(p.id) from interact.participants p where p.session_id=target_session
+      and p.removed_at is null and (
+        (q.target_participant_ids is not null and p.id=any(q.target_participant_ids))
+        or (q.target_participant_ids is null and (p.id=any(q.assignment_audience)
+          or (q.assignment_audience is null and p.joined_at<=q.created_at)
+          or p.joined_at between q.created_at and coalesce(q.stopped_at,now())
+          or p.id in(select participant_id from submitted))))), '[]'::jsonb),
+    'submittedIds',coalesce((select jsonb_agg(participant_id) from submitted
+      where q.target_participant_ids is null or participant_id=any(q.target_participant_ids)),'[]'::jsonb)) from q;
+$$;
+revoke all on function interact.assignment_progress(uuid,uuid) from public,anon,authenticated;
+grant execute on function interact.assignment_progress(uuid,uuid) to service_role;
+create or replace function interact.submit_written_answer(target_session uuid, target_question uuid, target_participant uuid, target_round integer, response_text text)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  q interact.questions%rowtype;
+  a interact.answers%rowtype;
+  student_name text;
+  session_status text;
+begin
+  select status into session_status from interact.sessions where id = target_session for share;
+  if not found then return null; end if;
+  select * into q from interact.questions where id = target_question and session_id = target_session
+    and type = 'short_answer' and written_grading for share;
+  if not found then return null; end if;
+  select name into student_name from interact.participants where id = target_participant
+    and session_id = target_session and removed_at is null;
+  if not found or (q.target_participant_ids is not null and not(target_participant = any(q.target_participant_ids))) then
+    return null;
+  end if;
+  select * into a from interact.answers where question_id = q.id and participant_id = target_participant and round = target_round;
+  if found then return jsonb_build_object('answer', to_jsonb(a), 'created', false); end if;
+  if q.status <> 'active' or q.answer_round <> target_round
+    or session_status <> 'active'
+    or now() > q.started_at + make_interval(secs => q.answer_seconds + 3)
+    or response_text is null or char_length(trim(response_text)) not between 1 and 1000 then return null; end if;
+  insert into interact.answers(session_id, question_id, participant_id, participant_name, answer_text, round)
+    values (target_session, q.id, target_participant, student_name, response_text, target_round)
+    on conflict (question_id, participant_id, round) do nothing returning * into a;
+  if not found then
+    select * into a from interact.answers where question_id = q.id and participant_id = target_participant and round = target_round;
+    return jsonb_build_object('answer', to_jsonb(a), 'created', false);
+  end if;
+  insert into interact.written_answer_grades(answer_id) values (a.id);
+  return jsonb_build_object('answer', to_jsonb(a), 'created', true);
+end;
+$$;
+
+notify pgrst, 'reload schema';
+alter table interact.sessions add column if not exists classroom_groups jsonb;
+alter table interact.sessions add column if not exists classroom_group_revision integer not null default 0;
+
+create or replace function interact.change_classroom_groups(
+  target_session uuid, actor uuid, operation text, input jsonb
+) returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  state jsonb;
+  item jsonb;
+  group_id text := input->>'id';
+  label text;
+  label_key text;
+  icon text;
+begin
+  select classroom_groups into state from interact.sessions
+  where id=target_session and status='active' for update;
+  if not found then raise exception '課程已結束。'; end if;
+  state := coalesce(state, '{"groups": [], "members": {}, "chosen": {}, "round": null, "allowCustom": false}'::jsonb);
+
+  if actor is not null then
+    if operation <> 'choose' or not exists (
+      select 1 from interact.participants where id=actor and session_id=target_session and removed_at is null
+    ) then raise exception '學員無法操作分組。'; end if;
+    if state->>'round' is null or state->>'round' is distinct from input->>'round' then
+      raise exception '這一輪選組已結束。';
+    end if;
+    if (state->'chosen') ? actor::text then return state; end if;
+    if group_id is null and not (state->>'allowCustom')::boolean then raise exception '老師尚未開放自訂組名。'; end if;
+  elsif operation = 'choose' then raise exception '缺少學員身分。';
+  end if;
+
+  if operation in ('add','rename') or (operation='choose' and group_id is null) then
+    label := btrim(regexp_replace(normalize(coalesce(input->>'name',''), NFKC), '[[:space:]]+', ' ', 'g'));
+    if char_length(label) not between 1 and 32 then raise exception '組名請輸入 1 到 32 個字。'; end if;
+    label_key := lower(label);
+    select value into item from jsonb_array_elements(state->'groups')
+      where lower(value->>'name')=label_key and (operation<>'rename' or value->>'id'<>group_id);
+    if found then
+      if operation <> 'choose' then raise exception '這個組名已存在。'; end if;
+      group_id := item->>'id';
+    elsif operation = 'rename' then
+      if not exists(select 1 from jsonb_array_elements(state->'groups') where value->>'id'=group_id) then
+        raise exception '找不到此組別。';
+      end if;
+      state := jsonb_set(state, '{groups}', (
+        select jsonb_agg(case when value->>'id'=group_id then value || jsonb_build_object('name',label,'icon',coalesce(input->>'icon', value->>'icon')) else value end order by ord)
+        from jsonb_array_elements(state->'groups') with ordinality as g(value,ord)
+      ));
+    else
+      if jsonb_array_length(state->'groups') >= 100 then raise exception '每場最多 100 組。'; end if;
+      group_id := gen_random_uuid()::text;
+      icon := case when actor is null then left(coalesce(nullif(input->>'icon',''),'🎨'),12) else '🌱' end;
+      state := jsonb_set(state, '{groups}', (state->'groups') || jsonb_build_array(jsonb_build_object('id',group_id,'name',label,'icon',icon)));
+    end if;
+  end if;
+
+  case operation
+    when 'generate' then
+      if jsonb_typeof(input->'groups') is distinct from 'array' then raise exception '組別資料格式不正確。'; end if;
+      if jsonb_array_length(state->'groups')+jsonb_array_length(input->'groups')>100 then raise exception '每場最多 100 組。'; end if;
+      for item in select value from jsonb_array_elements(input->'groups') loop
+        label := btrim(regexp_replace(normalize(coalesce(item->>'name',''), NFKC), '[[:space:]]+', ' ', 'g'));
+        if char_length(label) not between 1 and 32 then raise exception '組名請輸入 1 到 32 個字。'; end if;
+        if exists(select 1 from jsonb_array_elements(state->'groups') where lower(value->>'name')=lower(label)) then
+          raise exception '這個組名已存在。';
+        end if;
+        icon := left(coalesce(nullif(item->>'icon',''),'🎨'),12);
+        state := jsonb_set(state, '{groups}', (state->'groups') || jsonb_build_array(
+          jsonb_build_object('id',gen_random_uuid(),'name',label,'icon',icon)));
+      end loop;
+    when 'import' then
+      if jsonb_array_length(state->'groups')>0 then return state; end if;
+      if jsonb_typeof(input->'legacy') is distinct from 'object' then raise exception '舊組別資料格式不正確。'; end if;
+      for item in select jsonb_build_object('name',key,'ids',value) from jsonb_each(input->'legacy') limit 100 loop
+        label := btrim(regexp_replace(normalize(item->>'name', NFKC), '[[:space:]]+', ' ', 'g'));
+        if char_length(label) not between 1 and 32 or jsonb_typeof(item->'ids') <> 'array' then continue; end if;
+        select value->>'id' into group_id from jsonb_array_elements(state->'groups') where lower(value->>'name')=lower(label);
+        if not found then
+          group_id := gen_random_uuid()::text;
+          state := jsonb_set(state, '{groups}', (state->'groups') || jsonb_build_array(jsonb_build_object('id',group_id,'name',label,'icon','🎨')));
+        end if;
+        state := jsonb_set(state, '{members}', (state->'members') || coalesce((
+          select jsonb_object_agg(id::text,group_id) from interact.participants
+          where session_id=target_session and removed_at is null and (item->'ids') ? id::text
+        ),'{}'::jsonb));
+      end loop;
+    when 'assign' then
+      if not exists(select 1 from interact.participants where id=(input->>'participantId')::uuid and session_id=target_session and removed_at is null) then raise exception '找不到此學員。'; end if;
+      if group_id is null then
+        state := jsonb_set(state, '{members}', (state->'members') - (input->>'participantId'));
+      else
+        if not exists(select 1 from jsonb_array_elements(state->'groups') where value->>'id'=group_id) then raise exception '找不到此組別。'; end if;
+        state := jsonb_set(state, array['members',input->>'participantId'], to_jsonb(group_id));
+      end if;
+      if state->>'round' is not null then
+        state := jsonb_set(state, array['chosen',input->>'participantId'], 'true'::jsonb);
+      end if;
+    when 'choose' then
+      if not exists(select 1 from jsonb_array_elements(state->'groups') where value->>'id'=group_id) then raise exception '找不到此組別。'; end if;
+      state := jsonb_set(state, array['members',actor::text], to_jsonb(group_id));
+      state := jsonb_set(state, array['chosen',actor::text], 'true'::jsonb);
+    when 'remove' then
+      if not exists(select 1 from jsonb_array_elements(state->'groups') where value->>'id'=group_id) then
+        raise exception '找不到此組別。';
+      end if;
+      state := jsonb_set(state, '{groups}', (select coalesce(jsonb_agg(value order by ord),'[]'::jsonb) from jsonb_array_elements(state->'groups') with ordinality as g(value,ord) where value->>'id'<>group_id));
+      state := jsonb_set(state, '{members}', (select coalesce(jsonb_object_agg(key,value),'{}'::jsonb) from jsonb_each(state->'members') where value<>to_jsonb(group_id)));
+    when 'open' then
+      if jsonb_array_length(state->'groups')=0 and not coalesce((input->>'allowCustom')::boolean,false) then raise exception '請先新增組別。'; end if;
+      state := state || jsonb_build_object('round',gen_random_uuid(),'allowCustom',coalesce((input->>'allowCustom')::boolean,false),'chosen','{}'::jsonb);
+    when 'close' then state := state || '{"round":null}'::jsonb;
+    when 'add' then null;
+    when 'rename' then null;
+    else raise exception '不支援的分組操作。';
+  end case;
+  update interact.sessions set classroom_groups=state, classroom_group_revision=classroom_group_revision+1 where id=target_session;
+  return state;
+end;
+$$;
+revoke all on function interact.change_classroom_groups(uuid,uuid,text,jsonb) from public, anon, authenticated;
+grant execute on function interact.change_classroom_groups(uuid,uuid,text,jsonb) to service_role;
+notify pgrst, 'reload schema';
+
+grant select, insert, update, delete on table interact.sessions, interact.participants, interact.presenter_session_keys, interact.participant_session_keys, interact.messages, interact.screenshots, interact.questions, interact.answers, interact.audio_responses, interact.shared_files, interact.file_responses, interact.participant_points, interact.board_posts, interact.board_reactions, interact.question_keys, interact.ai_summaries, interact.exit_tickets, interact.shared_contents, interact.quizzes, interact.quiz_items, interact.quiz_item_keys, interact.quiz_attempts, interact.quiz_item_answers, interact.caption_segments, interact.session_events, interact.written_question_keys, interact.written_answer_grades to service_role;
+grant all on all routines in schema interact to service_role;

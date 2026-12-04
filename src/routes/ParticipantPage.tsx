@@ -1,4 +1,8 @@
+import { ParticipantGroupChoice } from '../components/ParticipantGroupChoice'
+import type { ClassroomGroupState } from '../types'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { classroomChanges, createClassroomReconnect } from '../lib/classroomBroadcast'
+import { screenDispatchQuestion, supportingScreenQuestion } from '../lib/screenDispatch'
 import { classroomRetryDelay, createClassroomReadCache } from '../lib/classroomReadCache'
 import type { FormEvent } from 'react'
 import { BookOpen, Coffee, Hand, PartyPopper, Send, Sparkles, Waves } from 'lucide-react'
@@ -74,6 +78,7 @@ export function ParticipantPage() {
   // sent here — see the note in lib/standings.
   const [session, setSession] = useState<Session | null>(null)
   const pageVisible = usePageVisibility()
+  const broadcastSync = (session?.classroom_sync_version || 0) >= 1
   const liveSessionId = pageVisible && session?.status === 'active' ? sessionId : ''
   const refreshParticipantRow = useCallback(() => ownRowLoader.current(async () => {
     if (!isSupabaseConfigured || !participantId || !sessionId || navigator.onLine === false || document.visibilityState === 'hidden') return
@@ -104,9 +109,9 @@ export function ParticipantPage() {
   const [quizLoadError, setQuizLoadError] = useState('')
   const [quizLoadRetryable, setQuizLoadRetryable] = useState(true)
   const [screenshot, setScreenshot] = useState<Screenshot | null>(null)
+  const [supportingScreen, setSupportingScreen] = useState<Screenshot | null>(null)
   // The open 討論板, which outlives the question the class is currently on.
-  const [boardQuestion, setBoardQuestion] = useState<Question | null>(null)
-  const [boardImageUrl, setBoardImageUrl] = useState<string | null>(null)
+  const [boardQuestions, setBoardQuestions] = useState<Question[]>([])
   const [exitTicket, setExitTicket] = useState<ExitTicket | null>(null)
   const [sessionSummary, setSessionSummary] = useState<SessionAnalysis | null>(null)
   const [sharedContents, setSharedContents] = useState<SharedContent[]>([])
@@ -114,7 +119,7 @@ export function ParticipantPage() {
   // Keyed by question id, so it survives every reload and every new question.
   const [questionAnalyses, setQuestionAnalyses] = useState<Record<string, QuestionAnalysis>>({})
   const [historyAnswers, setHistoryAnswers] = useState<Answer[]>([])
-  const [historyScreenshots, setHistoryScreenshots] = useState<Record<string, Screenshot>>({})
+  const [questionScreenshots, setQuestionScreenshots] = useState<Record<string, Screenshot>>({})
   const [historyAudioResponses, setHistoryAudioResponses] = useState<Record<string, AudioResponse | null>>({})
   const [historyQuizData, setHistoryQuizData] = useState<Record<string, ParticipantQuizData | null>>({})
   const [historyFiles, setHistoryFiles] = useState<Record<string, SubmittedFile[]>>({})
@@ -162,6 +167,20 @@ export function ParticipantPage() {
   // Only once it is known. Until then nothing is said, so a page that has just
   // opened never flashes 下課中 at a class that is running.
   const onBreak = presenterOnline === false
+  const groupState = session?.classroom_groups
+  const myGroup = groupState?.groups.find(group => participantId && group.id === groupState.members[participantId])
+  const groupRank = myGroup && standing?.group?.id === myGroup.id ? standing.group : null
+
+  async function chooseClassroomGroup(choice: { groupId?: string; name?: string; round: string }) {
+    const { data, error } = await requireSupabase().functions.invoke('participant-action', {
+      body: { action: 'choose_classroom_group', sessionId, participantId, participantToken, ...choice },
+    })
+    if (error || !data?.groups) throw new Error(await participantFunctionMessage(error, '無法選組。'))
+    const next = data.groups as ClassroomGroupState
+    setSession(current => current?.classroom_groups?.round === choice.round ? { ...current, classroom_groups: next } : current)
+    readCache.current.invalidate('sessions')
+    void loadAll()
+  }
 
   // Presence in the channel is live-only; this is what the report reads later.
   useEffect(() => {
@@ -216,18 +235,24 @@ export function ParticipantPage() {
     setSharedContents((sharedContentData || []) as SharedContent[])
     setBuzzerEvent((buzzerData as BuzzerSessionEvent | null) || null)
     const participantAnswers = (allAnswers || []) as Answer[]
-    const answeredQuestionIds = new Set(participantAnswers.map((item) => item.question_id))
-    const answeredQuestions = ((allQuestions || []) as Question[]).filter((item) => answeredQuestionIds.has(item.id))
+    const canSeeQuestion = (item: Question) => !item.target_participant_ids || item.target_participant_ids.includes(participantId)
+    const questions = ((allQuestions || []) as Question[]).filter(canSeeQuestion)
+    const boards = questions.filter(item => item.type === 'board')
+    const history = questions.filter(item => item.type !== 'board' && item.type !== 'send_screen' && item.status !== 'draft')
     setHistoryAnswers(participantAnswers)
-    setHistoryQuestions(answeredQuestions)
+    setHistoryQuestions(history)
+    setBoardQuestions(boards)
 
-    const screenshotIds = [...new Set(answeredQuestions.map((item) => item.screenshot_id).filter((id): id is string => Boolean(id)))]
+    const screenshotIds = [...new Set([
+      ...history.filter(item => item.share_screenshot || item.type === 'hotspot'),
+      ...boards.filter(item => item.share_screenshot),
+    ].map(item => item.screenshot_id).filter((id): id is string => Boolean(id)))]
     if (screenshotIds.length) {
       const { data: historyScreenshotData } = await read(`screenshots:history:${JSON.stringify(screenshotIds)}`, () => supabase.from('screenshots').select('*').in('id', screenshotIds))
       if (requestId !== loadSequence.current) return
-      setHistoryScreenshots(Object.fromEntries(((historyScreenshotData || []) as Screenshot[]).map((item) => [item.id, item])))
+      setQuestionScreenshots(Object.fromEntries(((historyScreenshotData || []) as Screenshot[]).map((item) => [item.id, item])))
     } else {
-      setHistoryScreenshots({})
+      setQuestionScreenshots({})
     }
 
     if (nextSession?.status === 'ended') {
@@ -268,11 +293,20 @@ export function ParticipantPage() {
 
     if (nextSession?.current_question_id) {
       const cachedQuestion = ((allQuestions || []) as Question[]).find(item => item.id === nextSession.current_question_id)
-      const questionData = cachedQuestion || (await read(`questions:${nextSession.current_question_id}`, () => supabase.from('questions').select('*').eq('id', nextSession.current_question_id!).single())).data
+      const dispatched = cachedQuestion || (await read(`questions:${nextSession.current_question_id}`, () => supabase.from('questions').select('*').eq('id', nextSession.current_question_id!).single())).data
+      const current = dispatched as Question | null
+      const questionData = screenDispatchQuestion(current, questions)
+      const visibleQuestion = questionData && canSeeQuestion(questionData) ? questionData : null
+      const supporting = supportingScreenQuestion(visibleQuestion || current, questions)
+      if (supporting?.screenshot_id) {
+        const { data, error } = await read(`screenshots:${supporting.screenshot_id}`, () => supabase.from('screenshots').select('*').eq('id', supporting.screenshot_id!).single())
+        if (requestId !== loadSequence.current) return
+        if (!error) setSupportingScreen(data as Screenshot | null)
+      } else setSupportingScreen(null)
       // The initial snapshot already includes every answer and every round.
-      const answerData = participantAnswers.filter(item => item.question_id === nextSession.current_question_id)
+      const answerData = participantAnswers.filter(item => item.question_id === visibleQuestion?.id)
       if (requestId !== loadSequence.current) return
-      const nextQuestion = questionData as Question | null
+      const nextQuestion = visibleQuestion
       setQuestion(nextQuestion)
       // Only this round counts as answered. Once the teacher opens another one,
       // the student is unanswered again and the form comes back.
@@ -335,6 +369,7 @@ export function ParticipantPage() {
         setScreenshot(null)
       }
     } else {
+      setSupportingScreen(null)
       setQuestion(null)
       setAnswer(null)
       setAudioResponse(null)
@@ -344,29 +379,6 @@ export function ParticipantPage() {
       setScreenshot(null)
     }
 
-    // The board is loaded separately from the current question because it is
-    // not one: the presenter opens it for a topic and carries on dispatching
-    // other questions, and the class has to be able to go back to it the whole
-    // time. It is on the page alongside whatever they are being asked now.
-    if (nextSession?.board_question_id) {
-      const cachedBoard = ((allQuestions || []) as Question[]).find(item => item.id === nextSession.board_question_id)
-      const boardData = cachedBoard || (await read(`questions:${nextSession.board_question_id}`, () => supabase
-        .from('questions').select('*').eq('id', nextSession.board_question_id!).maybeSingle())).data
-      if (requestId !== loadSequence.current) return
-      const nextBoard = boardData as Question | null
-      setBoardQuestion(nextBoard)
-      if (nextBoard?.screenshot_id && nextBoard.share_screenshot) {
-        const { data } = await read(`screenshots:${nextBoard.screenshot_id}`, () => supabase
-          .from('screenshots').select('*').eq('id', nextBoard.screenshot_id!).maybeSingle())
-        if (requestId !== loadSequence.current) return
-        setBoardImageUrl((data as { public_url: string } | null)?.public_url || null)
-      } else {
-        setBoardImageUrl(null)
-      }
-    } else {
-      setBoardQuestion(null)
-      setBoardImageUrl(null)
-    }
   }), [locale, markSessionGone, participantId, participantToken, sessionId])
 
   const loadHistoryDetails = useCallback(async (historyQuestion: Question) => {
@@ -390,17 +402,14 @@ export function ParticipantPage() {
     if (historyQuestion.type === 'file_upload' || historyQuestion.type === 'drawing') {
       // Refetched while the question is still open, and once more after it
       // closes, because the mark lands whenever the teacher gets to it.
-      if (historyFiles[historyQuestion.id] !== undefined && historyQuestion.status !== 'active') {
-        const known = historyFiles[historyQuestion.id]
-        if (known.some((file) => file.analysis_status === 'success')) return
-      }
       try {
-        const { data } = await requireSupabase().functions.invoke('participant-action', {
+        const { data, error: resultError } = await requireSupabase().functions.invoke('participant-action', {
           body: { action: 'get_file_result', sessionId, participantId, participantToken, questionId: historyQuestion.id },
         })
-        setHistoryFiles((current) => ({ ...current, [historyQuestion.id]: (data?.responses || []) as SubmittedFile[] }))
+        if (resultError || !Array.isArray(data?.responses)) throw new Error('無法讀取作業批改結果，請稍後重試。')
+        setHistoryFiles((current) => ({ ...current, [historyQuestion.id]: data.responses as SubmittedFile[] }))
       } catch {
-        setHistoryFiles((current) => ({ ...current, [historyQuestion.id]: current[historyQuestion.id] || [] }))
+        setError(locale === 'en' ? 'Unable to load your assessment. Please retry.' : '無法讀取你的作業批改結果，請按更新批改結果重試。')
       }
       return
     }
@@ -436,7 +445,7 @@ export function ParticipantPage() {
         return next
       })
     }
-  }, [historyAudioResponses, historyFiles, historyKeys, historyQuizData, participantId, participantToken, sessionId])
+  }, [historyAudioResponses, historyKeys, historyQuizData, participantId, participantToken, sessionId, locale])
 
   useEffect(() => {
     if (!participantId) navigate(`/join/${sessionId}${location.search}`)
@@ -458,7 +467,7 @@ export function ParticipantPage() {
   useEffect(() => {
     if (!pageVisible) return
     readCache.current.invalidate()
-    const timer = window.setTimeout(() => void loadAll(), Math.random() * 600)
+    const timer = window.setTimeout(() => void loadAll(), 250 + Math.random() * 1750)
     return () => window.clearTimeout(timer)
   }, [loadAll, pageVisible])
 
@@ -479,24 +488,51 @@ export function ParticipantPage() {
     return () => { active = false; clearTimeout(timer) }
   }, [loadAll, liveSessionId, pageVisible, participantToken, question?.id, quizWaiting, quizLoadError])
 
+  const audioWaiting = Boolean(question && ['pronunciation', 'oral_response'].includes(question.type)
+    && (audioBusy || audioResponse?.analysis_status === 'pending'))
+  useEffect(() => {
+    if (!pageVisible || !participantToken || !audioWaiting) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try { if (active && navigator.onLine !== false) await loadAll() }
+      catch { /* A later retry recovers a lost grading notification. */ }
+      finally { if (active) timer = setTimeout(poll, 5000 + Math.random() * 3000) }
+    }
+    timer = setTimeout(poll, 5000 + Math.random() * 3000)
+    return () => { active = false; clearTimeout(timer) }
+  }, [audioWaiting, loadAll, pageVisible, participantToken, question?.id])
+
   // Dispatching one question writes a screenshot, a question and the session
   // row, so every student page used to run its seven queries three times over.
   // In a room of 145 that is three thousand queries for one press of 派送, all
   // landing in the same instant — which is what made 派送 itself feel slow.
   //
   // They coalesce into one reload, and the jitter spreads the herd across a
-  // second rather than stacking it on one tick.
+  // two-second window rather than stacking it on one tick.
   const reloadTimer = useRef<number | null>(null)
+  const classroomReconnect = useRef<ReturnType<typeof createClassroomReconnect> | null>(null)
   const scheduleLoad = useCallback(() => {
     if (reloadTimer.current !== null) return
     reloadTimer.current = window.setTimeout(() => {
       reloadTimer.current = null
       if (document.visibilityState !== 'hidden') void loadAll()
-    }, 150 + Math.random() * 600)
+    }, 250 + Math.random() * 1750)
   }, [loadAll])
 
   useEffect(() => {
-    const reconnect = () => { readCache.current.invalidate(); scheduleLoad(); void refreshParticipantRow() }
+    const reconnect = createClassroomReconnect(wasConnected => {
+      if (wasConnected) readCache.current.invalidate()
+      else readCache.current.invalidate('sessions', 'questions')
+      scheduleLoad()
+      void refreshParticipantRow()
+    })
+    classroomReconnect.current = reconnect
+    return () => { reconnect.stop(); classroomReconnect.current = null }
+  }, [refreshParticipantRow, scheduleLoad])
+
+  useEffect(() => {
+    const reconnect = () => { classroomReconnect.current?.subscribed() }
     window.addEventListener('online', reconnect)
     return () => window.removeEventListener('online', reconnect)
   }, [refreshParticipantRow, scheduleLoad])
@@ -515,15 +551,14 @@ export function ParticipantPage() {
       .on('postgres_changes', { event: 'DELETE', schema: 'interact', table: 'sessions' }, payload => {
         if (payload.old?.id === sessionId) markSessionGone()
       })
-      .subscribe(status => { if (status === 'SUBSCRIBED') { readCache.current.invalidate(); scheduleLoad() } })
+      .subscribe(status => { if (status === 'SUBSCRIBED') classroomReconnect.current?.subscribed() })
     return () => { void supabase.removeChannel(channel) }
   }, [markSessionGone, pageVisible, participantId, scheduleLoad, sessionGone, sessionId])
 
   useEffect(() => {
     if (!isSupabaseConfigured || !liveSessionId || !participantId) return
     const supabase = requireSupabase()
-    const channel = supabase
-      .channel(`participant:${sessionId}:${participantId}`)
+    const channel = classroomChanges(supabase, sessionId, participantId, broadcastSync)
       .on('postgres_changes', { event: '*', schema: 'interact', table: 'questions', filter: `session_id=eq.${sessionId}` }, () => { readCache.current.invalidate('questions'); scheduleLoad() })
       .on('postgres_changes', { event: '*', schema: 'interact', table: 'answers', filter: `participant_id=eq.${participantId}` }, () => { readCache.current.invalidate('answers'); scheduleLoad() })
       .on('postgres_changes', { event: '*', schema: 'interact', table: 'screenshots', filter: `session_id=eq.${sessionId}` }, () => { readCache.current.invalidate('screenshots'); scheduleLoad() })
@@ -559,13 +594,13 @@ export function ParticipantPage() {
         }
       })
       .subscribe(status => {
-        if (status === 'SUBSCRIBED') { readCache.current.invalidate(); void refreshParticipantRow(); scheduleLoad() }
+        if (status === 'SUBSCRIBED') classroomReconnect.current?.subscribed()
       })
 
     return () => {
       supabase.removeChannel(channel)
     }
-  }, [loadAll, liveSessionId, participantId, refreshParticipantRow, scheduleLoad, sessionId])
+  }, [broadcastSync, loadAll, liveSessionId, participantId, refreshParticipantRow, scheduleLoad, sessionId])
 
   // Realtime is the fast path. A small, jittered probe recovers a missed
   // dispatch/switch event without reloading the whole lesson on every tick.
@@ -580,13 +615,15 @@ export function ParticipantPage() {
       checking = true
       try {
         const { data, error: readError } = await requireSupabase().from('sessions')
-          .select('id,current_question_id,status,danmaku_enabled,anonymous_enabled,board_question_id')
+          .select(latestSession.current?.classroom_group_revision === undefined
+            ? 'id,current_question_id,status,danmaku_enabled,anonymous_enabled,board_question_id'
+            : 'id,current_question_id,status,danmaku_enabled,anonymous_enabled,board_question_id,classroom_group_revision')
           .eq('id', sessionId).maybeSingle()
         if (!active || readError) return
         if (!data) { markSessionGone(); return }
         const current = latestSession.current
         if (!current || Object.entries(data).some(([key, value]) => current[key as keyof Session] !== value)) {
-          readCache.current.invalidate()
+          readCache.current.invalidate('sessions', 'questions')
           scheduleLoad()
         }
       } catch { /* Keep the last known class during a network failure. */ }
@@ -637,24 +674,41 @@ export function ParticipantPage() {
 
   async function submitAnswer(value: string | string[]) {
     if (!participant || session?.status !== 'active' || !question || question.status !== 'active') return
+    if (question.type === 'short_answer' && question.written_grading) {
+      if (!participantToken || typeof value !== 'string') return
+      setError('')
+      try {
+        const { data, error: submitError } = await requireSupabase().functions.invoke('participant-action', {
+          body: { action: 'submit_written_answer', sessionId, participantId: participant.id, participantToken,
+            questionId: question.id, round: question.answer_round, answerText: value },
+        })
+        if (submitError) throw submitError
+        if (!data?.answer) throw new Error('作答送出失敗。')
+        readCache.current.invalidate('answers')
+        setAnswer(data.answer as Answer)
+        void loadAll()
+      } catch (caught) {
+        setError(await participantFunctionMessage(caught, '作答送出失敗。'))
+      }
+      return
+    }
     const isShortAnswer = question.type === 'short_answer'
     const answerValues = Array.isArray(value) ? value : null
     const singleValue = Array.isArray(value) ? null : value
     try {
-      const { data, error: insertError } = await requireSupabase()
-        .from('answers')
-        .insert({
-          session_id: sessionId,
-          question_id: question.id,
-          participant_id: participant.id,
-          participant_name: participant.name,
-          answer_value: isShortAnswer ? null : singleValue,
-          answer_values: isShortAnswer ? null : answerValues,
-          answer_text: isShortAnswer ? singleValue : null,
-          round: question.answer_round,
-        })
-        .select('*')
-        .single()
+      if (question.target_participant_ids && !participantToken) return
+      const insert = requireSupabase().from('answers').insert({
+        session_id: sessionId,
+        question_id: question.id,
+        participant_id: participant.id,
+        participant_name: participant.name,
+        answer_value: isShortAnswer ? null : singleValue,
+        answer_values: isShortAnswer ? null : answerValues,
+        answer_text: isShortAnswer ? singleValue : null,
+        round: question.answer_round,
+      }).select('*').single()
+      if (question.target_participant_ids && participantToken) insert.setHeader('x-interact-participant-token', participantToken)
+      const { data, error: insertError } = await insert
       if (insertError) throw insertError
       readCache.current.invalidate('answers')
       setAnswer(data as Answer)
@@ -891,18 +945,17 @@ export function ParticipantPage() {
             />
           </section>
         )}
-        {boardQuestion && participant && participantToken && session && (
+        {participant && participantToken && session && boardQuestions.map(board => (
           <ParticipantBoard
-            imageUrl={boardImageUrl}
+            key={board.id}
+            imageUrl={board.share_screenshot && board.screenshot_id ? questionScreenshots[board.screenshot_id]?.public_url || null : null}
             locale={locale}
-            // Read-only: the class is over, so nothing more is written.
-            locked
             participant={participant}
             participantToken={participantToken}
-            question={boardQuestion}
+            question={board}
             session={session}
           />
-        )}
+        ))}
         {/* Files stay downloadable after class until the presenter deletes the session. */}
         <ParticipantSharedFiles locale={locale} sessionId={sessionId} live={false} />
         <ParticipantQuestionHistory
@@ -913,7 +966,7 @@ export function ParticipantPage() {
           locale={locale}
           questions={historyQuestions}
           quizData={historyQuizData}
-          screenshots={historyScreenshots}
+          screenshots={questionScreenshots}
           submittedFiles={historyFiles}
           questionKeys={historyKeys}
         onLoadDetails={loadHistoryDetails}
@@ -982,8 +1035,9 @@ export function ParticipantPage() {
         </h1>
         {participant && participantToken && (
           <div className="participant-header-side">
-            {standing && (
+            {(standing || myGroup) && (
               <div className="participant-standing">
+                {standing && <>
                 <span className="participant-score" title={participantText(locale, 'standingScore')}>
                   {standing.score} {participantText(locale, 'standingPoints')}
                 </span>
@@ -996,6 +1050,14 @@ export function ParticipantPage() {
                     title={standing.badges.map((badge) => `${badge.label}：${badge.detail}`).join('\n')}
                   >
                     {standing.badges.map((badge) => <span key={badge.key}>{badge.icon}</span>)}
+                  </span>
+                )}
+                </>}
+                {myGroup && (
+                  <span className="participant-group-standing">
+                    <span aria-hidden="true">{myGroup.icon}</span><strong>{myGroup.name}</strong>
+                    {groupRank && <span>{locale === 'en' ? 'Avg.' : '平均'} {new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(groupRank.average)}
+                      {' · '}{locale === 'en' ? 'Rank' : '組排名'} {groupRank.rank}/{groupRank.total}</span>}
                   </span>
                 )}
               </div>
@@ -1013,6 +1075,9 @@ export function ParticipantPage() {
           </div>
         )}
       </header>
+      {participantId && participantToken && groupState?.round && session?.status === 'active' && (
+        <ParticipantGroupChoice key={groupState.round} state={groupState} participantId={participantId} locale={locale} onChoose={chooseClassroomGroup} />
+      )}
       {onBreak && (
         <section className="panel participant-break" aria-live="polite">
           <span className="participant-break-icon"><Coffee size={26} /></span>
@@ -1058,6 +1123,7 @@ export function ParticipantPage() {
         </div>
       )}
       <SharedContentPanel contents={sharedContents} locale={locale} />
+      {supportingScreen && <img alt={participantText(locale, 'imageAlt')} className="participant-image" src={supportingScreen.public_url} />}
       {screenshot && question?.share_screenshot && question?.type !== 'file_upload' && question?.type !== 'drawing' && question?.type !== 'hotspot' && question?.type !== 'board' && (
         <img alt={participantText(locale, 'imageAlt')} className="participant-image" src={screenshot.public_url} />
       )}
@@ -1084,17 +1150,17 @@ export function ParticipantPage() {
       {/* Sits between the current question and the danmaku field: the board is
           somewhere the class goes back to, not something they are being asked
           right now, so it stays put while questions come and go above it. */}
-      {boardQuestion && participant && participantToken && session && (
+      {participant && participantToken && session && boardQuestions.map(board => (
         <ParticipantBoard
-          imageUrl={boardImageUrl}
+          key={board.id}
+          imageUrl={board.share_screenshot && board.screenshot_id ? questionScreenshots[board.screenshot_id]?.public_url || null : null}
           locale={locale}
-          locked={onBreak}
           participant={participant}
           participantToken={participantToken}
-          question={boardQuestion}
+          question={board}
           session={session}
         />
-      )}
+      ))}
       <ParticipantQuestionHistory
         activeQuestionId={question?.id}
         answers={historyAnswers}
@@ -1103,7 +1169,7 @@ export function ParticipantPage() {
         locale={locale}
         questions={historyQuestions}
         quizData={historyQuizData}
-        screenshots={historyScreenshots}
+        screenshots={questionScreenshots}
         submittedFiles={historyFiles}
         questionKeys={historyKeys}
         analyses={questionAnalyses}

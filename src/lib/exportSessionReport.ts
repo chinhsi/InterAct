@@ -3,6 +3,7 @@ import type { Participant, QuestionAnalysis, SessionAnalysis, SessionMetrics, Se
 import { badgeText, buzzerWinsFrom, participationRows } from './participation'
 import { matchRoster } from './classRoster'
 import { ratingStats } from './rating'
+import { writtenGradeLabels } from './writtenGrades'
 
 // A sliced 排序題 answers with image URLs. A spreadsheet column of storage paths
 // is unreadable and enormous; the count and the fact it was ordered is the part
@@ -376,6 +377,8 @@ export async function exportSessionReport(data: SessionReportData, analysis: Ses
     { header: '題次', key: 'number', width: 8 },
     { header: '類型', key: 'type', width: 14 },
     { header: '題目／AI 辨識', key: 'title', width: 38 },
+    { header: '原題 ID', key: 'repeatRoot', width: 38 },
+    { header: '作答輪次', key: 'repeatNumber', width: 12 },
     { header: '狀態', key: 'status', width: 12 },
     { header: '選項', key: 'options', width: 25 },
     { header: '正確答案', key: 'correctAnswer', width: 14 },
@@ -391,13 +394,15 @@ export async function exportSessionReport(data: SessionReportData, analysis: Ses
     { header: '截圖網址', key: 'screenshotUrl', width: 48 },
   ]
   data.questions.forEach((question, index) => {
-    const questionAnswers = data.answers.filter((answer) => answer.question_id === question.id)
+    const recipients = question.target_participant_ids
+    const recipientCount = recipients?.length ?? data.participants.length
+    const questionAnswers = data.answers.filter(answer => answer.question_id === question.id && (!recipients || recipients.includes(answer.participant_id)))
     const rating = question.type === 'rating' ? ratingStats(questionAnswers.filter(answer => answer.round === question.answer_round)) : null
     const assessed = questionAnswers.filter((answer) => answer.is_correct !== null)
     const questionAnalysis = analysisMap.get(question.id)
     const quiz = quizByQuestion.get(question.id)
     if (quiz) {
-      const quizAttempts = data.customQuizResults.attempts.filter((attempt) => attempt.quiz_id === quiz.id)
+      const quizAttempts = data.customQuizResults.attempts.filter(attempt => attempt.quiz_id === quiz.id && (!recipients || recipients.includes(attempt.participant_id)))
       const quizItems = data.customQuizResults.items.filter((item) => item.quiz_id === quiz.id)
       for (const item of quizItems) {
         const itemAnswers = data.customQuizResults.answers.filter((answer) => answer.item_id === item.id)
@@ -406,13 +411,15 @@ export async function exportSessionReport(data: SessionReportData, analysis: Ses
         const key = quizKeyByItem.get(item.id)
         questions.addRow({
           number: `${index + 1}-${item.position}`,
+          repeatRoot: question.repeat_root_id || question.id,
+          repeatNumber: question.repeat_number || 1,
           type: `自訂測驗／${quizItemTypeLabels[item.type]}`,
           title: item.prompt_text,
           status: question.status,
           options: item.options.join('\n'),
           correctAnswer: key?.accepted_answers.join('、') || key?.rubric || '',
           answerCount: itemAnswers.length,
-          responseRate: data.participants.length ? quizAttempts.length / data.participants.length : 0,
+          responseRate: recipientCount ? quizAttempts.length / recipientCount : 0,
           correctRate: scored.length ? correct.length / scored.length : '',
           analysis: questionAnalysis?.response_analysis.understanding_summary || '',
           misconceptions: questionAnalysis?.response_analysis.misconceptions.join('\n') || '',
@@ -423,6 +430,8 @@ export async function exportSessionReport(data: SessionReportData, analysis: Ses
     }
     questions.addRow({
       number: index + 1,
+      repeatRoot: question.repeat_root_id || question.id,
+      repeatNumber: question.repeat_number || 1,
       ...(rating ? {
         ratingAverage: rating.average ?? '',
         ratingFilteredAverage: rating.filteredAverage ?? '',
@@ -437,7 +446,7 @@ export async function exportSessionReport(data: SessionReportData, analysis: Ses
         : question.options.join('、'),
       correctAnswer: question.correct_answers?.length ? question.correct_answers.join('、') : question.correct_answer || '',
       answerCount: question.type === 'camera_poll' ? question.camera_result?.totalDetected || 0 : questionAnswers.length,
-      responseRate: data.participants.length ? questionAnswers.length / data.participants.length : 0,
+      responseRate: recipientCount ? new Set(questionAnswers.map(answer => answer.participant_id)).size / recipientCount : 0,
       correctRate: assessed.length ? assessed.filter((answer) => answer.is_correct).length / assessed.length : '',
       analysis: question.type === 'camera_poll' && question.camera_result
         ? [question.camera_result.notes, ...(question.camera_result.paperResponses || []).map((text, paperIndex) => `白紙 ${paperIndex + 1}：${text || '文字不清楚／無法讀取'}`)].filter(Boolean).join('\n')
@@ -452,29 +461,37 @@ export async function exportSessionReport(data: SessionReportData, analysis: Ses
 
   const questionNumber = new Map(data.questions.map((question, index) => [question.id, index + 1]))
   const questionById = new Map(data.questions.map((question) => [question.id, question]))
+  const writtenGradeByAnswer = new Map(data.writtenGrades.map((grade) => [grade.answer_id, grade]))
   const quizItemById = new Map(data.customQuizResults.items.map((item) => [item.id, item]))
   const quizAttemptById = new Map(data.customQuizResults.attempts.map((attempt) => [attempt.id, attempt]))
   const answers = workbook.addWorksheet('答案')
   answers.columns = [
     { header: '題次', key: 'questionNumber', width: 8 },
     { header: '題型', key: 'questionType', width: 14 },
+    { header: '作答輪次', key: 'round', width: 10 },
     { header: '姓名', key: 'participantName', width: 20 },
     { header: '選項答案', key: 'answerValue', width: 16 },
     { header: '文字答案', key: 'answerText', width: 55 },
     { header: '正確性', key: 'correctness', width: 14 },
     { header: '得分', key: 'score', width: 12 },
+    { header: '評分狀態', key: 'gradingStatus', width: 15 },
     { header: 'AI 回饋', key: 'feedback', width: 55 },
     { header: '送出時間', key: 'submittedAt', width: 22 },
   ]
   for (const answer of data.answers) {
     const question = questionById.get(answer.question_id)
+    const grade = writtenGradeByAnswer.get(answer.id)
     answers.addRow({
       questionNumber: questionNumber.get(answer.question_id) || '',
       questionType: question ? questionTypeLabels[question.type] : '',
+      round: answer.round,
       participantName: answer.participant_name,
       answerValue: sequenceText(answer.answer_values) || answer.answer_value || '',
       answerText: answer.answer_text || '',
-      correctness: answer.is_correct === null ? '未判定' : answer.is_correct ? '正確' : '錯誤',
+      correctness: question?.written_grading ? '' : answer.is_correct === null ? '未判定' : answer.is_correct ? '正確' : '錯誤',
+      score: grade?.score != null ? `${grade.score}/100` : '',
+      gradingStatus: grade ? writtenGradeLabels[grade.status] : question?.written_grading ? '尚無評分' : '',
+      feedback: grade?.feedback || grade?.feedback_en || '',
       submittedAt: formatDate(answer.submitted_at),
     })
   }

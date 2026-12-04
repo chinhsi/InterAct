@@ -13,8 +13,8 @@ function load(file, globals = {}) {
 
 async function main() {
   const { matchesRealtimeFilter, guardRealtimeTables } = load('src/lib/realtimeGuard.ts')
-  const filter = { event: '*', schema: 'public', table: 'participants', filter: 'session_id=eq.class' }
-  const participant = { eventType: 'INSERT', schema: 'public', table: 'participants', new: { id: 'p', session_id: 'class' } }
+  const filter = { event: '*', schema: 'interact', table: 'participants', filter: 'session_id=eq.class' }
+  const participant = { eventType: 'INSERT', schema: 'interact', table: 'participants', new: { id: 'p', session_id: 'class' } }
   assert.equal(matchesRealtimeFilter(filter, participant), true)
   for (const table of ['questions', 'sessions', 'screenshots', 'answers']) {
     assert.equal(matchesRealtimeFilter(filter, { ...participant, table }), false)
@@ -52,9 +52,9 @@ async function main() {
   let maximum = 0
   const resolves = []
   const options = []
-  const window = { ...events(), setInterval: fn => { interval = fn; return 1 }, clearInterval: () => { interval = null } }
+  const window = { ...events(), setTimeout: () => 2, clearTimeout() {}, setInterval: fn => { interval = fn; return 1 }, clearInterval: () => { interval = null } }
   const { trackParticipantPresence } = load('src/lib/participantPresence.ts', {
-    document, window, Date,
+    document, window, Date, navigator: { onLine: true },
     require: () => ({ requireSupabase: () => ({ functions: { invoke: (_name, option) => {
       calls++; concurrent++; maximum = Math.max(maximum, concurrent); options.push(option)
       return new Promise(resolve => resolves.push(result => { concurrent--; resolve(result) }))

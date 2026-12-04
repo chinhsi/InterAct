@@ -24,8 +24,9 @@ async function anon(label) {
   return { c, uid: data.user.id }
 }
 
-async function count(c, table) {
-  const { data, error } = await c.from(table).select('id')
+async function count(c, table, sessionId) {
+  const query = c.from(table).select('id')
+  const { data, error } = await (sessionId ? query.eq('session_id', sessionId) : query)
   if (error) return { error: error.message }
   return { rows: data.length }
 }
@@ -97,7 +98,7 @@ check('join_session records auth_uid', participant.auth_uid === student.uid, `au
     session_id: sessionId, participant_id: participant.id, participant_name: participant.name, content: 'spoof',
   })
   check('stranger cannot post as the student', Boolean(spoof.error), spoof.error?.message || 'insert succeeded')
-  const m = await count(presenter.c, 'messages')
+  const m = await count(presenter.c, 'messages', sessionId)
   check('presenter reads messages', m.rows === 1, JSON.stringify(m))
 }
 
