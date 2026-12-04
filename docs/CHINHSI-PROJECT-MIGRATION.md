@@ -52,3 +52,16 @@
 新版 target 的 `board_card_count`、`board_parent_exists` 亦被 RLS INSERT policy 引用，但原函式可由外部 RPC 查任意學員的未揭示貼文數或確認貼文 ID。已套 Supabase migration `constrain_interact_board_helper_rpc_20261103`，同步修改本 repo `supabase/schema.sql`：計數只回傳呼叫者本人貼文數；父貼文檢查只在同場次成員、討論板已揭示時回 true；兩函式固定空 `search_path`。`board_posts` 的 `own participant only` INSERT policy 已是 RESTRICTIVE，與 `post to an open board` 相與，沒有冒名繞路；此點經正式 `pg_policies` 核對，不需重建 policy。
 
 驗證：函式在正式資料庫編譯成功、匿名無登入呼叫回 0／false，原 anon／authenticated EXECUTE 權仍保留供 RLS policy 使用；`schema.sql` 通過 `git diff --check`。目前 `interact.board_posts` 0 筆，故未能以現有資料驗證揭示後貼文的正向分支；下次實際討論板發文時應核對本人卡片上限與揭示後回覆。此修正沒有改動前端、Edge Function 或原 InterAct project。
+
+
+## 2026-12-04 已升級至上游 1.11.1
+
+- 本輪使用者已授權升級及向原作者提交 PR。新的完整工作目錄為 `/Users/chinhsi/InterAct-upgrade-20261204`，分支 `upgrade/upstream-1.11.1`。原 `/Users/chinhsi/InterAct` 的未提交修改先保存至 audit patch，並納入新分支；原工作樹未覆寫。
+- 整合官方1.11.1，保留 interact schema、匿名Auth／restrictive RLS、OpenRouter備援、口說全班綜整45／60秒、Mac視窗行為、放大QR及載入失敗恢復。官方部分舊tag已移動，基底以實際SHA核對。
+- 正式後端 `zgtilyeloepqqyfezmca` 僅套六份202611以後的增量migration（先在transaction內試跑並rollback，再正式套用）；新增written兩表保留RLS與server-only grants，其他應用的 `public.sessions(sid,sess,expire)` 保持原狀。presenter-action與participant-action均已部署v11，線上全部12／9份依賴檔與本機逐字相符。
+- 正式 `/Applications/InterAct.app` 已安裝arm64 1.11.1，簽章與helper preflight通過。app.asar SHA256 `65e0d9cf38e83d98506b4f12fe3d0e2c46039b7b54de509695d5d48d7ca1a47f`，設定檔及原profile保留。乾淨舊版備份：`~/Applications/InterAct-before-1111-20261204.app`。勿直接改名啟動備份；回復時放回原本InterAct.app名稱與路徑。
+- 驗證：lint／TypeScript／Vite及既有離線測試通過；原權限live驗證23/23。新增live驗證涵蓋教師分組、學生自選、瀏覽器不能直呼管理RPC、指定對象可答／非對象拒絕、正確作答率、重做保留對象，以及分組討論板授權讀寫；臨時課堂已清。舊hardening測試假設全庫只有一則訊息，正式庫已有歷史紀錄，已修為限定本測試session查詢。
+- 原作者PR：[#35 載入恢復](https://github.com/lienyujen/InterAct/pull/35)、[#36 放大QR](https://github.com/lienyujen/InterAct/pull/36)、[#37 可選AI備援](https://github.com/lienyujen/InterAct/pull/37)。皆各自以官方main為底，不含個人後端設定，作者尚未合併。原chinhsi/InterAct其實屬chinchinglee1116-creator的舊fork network，GitHub拒絕跨網路PR；已另建真正以lienyujen/InterAct為parent的 `chinhsi/InterAct-contributions`，保留原repo，三份PR由新fork送出。
+- 獨立審查：PR Gemini Neon medium完整報告無確認缺陷；後端全封包medium逾時且無報告，不算完成。縮為相容性封包後Neon low完成，未確認缺陷，三項材料限制已由主控核對：新RPC執行權、僅新增兩張server-only表、前端token header及Edge分組牆讀取。來源、SHA、原始輸出與完整報告在 `~/InterAct-upgrade-audit-20261204`。
+- 本機舊Corepack仍錯用pnpm.cjs，但pnpm12.5.1入口已改為bin/pnpm.mjs。建置使用專案 `.build-tools/pnpm` 指向固定版本原生入口（已排除git），不更動全域Corepack；使用 `PATH=/Users/chinhsi/InterAct-upgrade-20261204/.build-tools:$PATH pnpm ...`。
+- 本輪未做真人手機錄音／多人壓測、Windows真機或新付費AI評分；既有正式AI secrets未改。Rust／Tauri目前是評估方向，尚未實作；不能把體積／速度改善當已量測結果。
